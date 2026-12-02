@@ -1,0 +1,30 @@
+<!--
+  One block (part) of a command - visuals. Loaded once per block.
+  Parts: Frame, Kind, Text, Remove. Frame's border takes the brush keyed
+  by the block's kind from the resources below - change the colors here.
+-->
+<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Name="Frame" Padding="1,0" CornerRadius="4" BorderThickness="1" VerticalAlignment="Center">
+  <Border.Resources>
+    <SolidColorBrush x:Key="command" Color="#3794FF" />
+    <SolidColorBrush x:Key="flag" Color="#E5A23C" />
+    <SolidColorBrush x:Key="value" Color="#808080" />
+    <SolidColorBrush x:Key="operator" Color="#B07CE8" />
+    <SolidColorBrush x:Key="ai" Color="#4EC9B0" />
+    <SolidColorBrush x:Key="worker" Color="#D16969" />
+    <SolidColorBrush x:Key="folder" Color="#9ACD5A" />
+  </Border.Resources>
+  <!-- 30 high inside (the frame makes the part 32, like the line's buttons);
+       the text box grows taller for a multi-line AI part, the rest stay at
+       its top. The text box's scroll bar lies over its bottom edge, so it
+       doesn't make the part taller. -->
+  <StackPanel Orientation="Horizontal" Spacing="2">
+    <ComboBox x:Name="Kind" Height="30" MinWidth="96" MinHeight="0" FontSize="13" Padding="10,0" VerticalAlignment="Top" />
+    <!-- Padding 3 top and bottom: a line of text is then 30 high, level with
+         the kind list (5 made it 34). -->
+    <TextBox x:Name="Text" MinWidth="70" MinHeight="30" Padding="6,3" VerticalAlignment="Top" />
+    <Button x:Name="Remove" Content="✕" Height="30" MinWidth="30" FontSize="13" Padding="4,0" MinHeight="0" VerticalAlignment="Top"
+            ToolTipService.ToolTip="Remove this part" />
+  </StackPanel>
+</Border>

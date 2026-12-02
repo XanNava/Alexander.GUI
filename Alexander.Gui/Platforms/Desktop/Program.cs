@@ -7,6 +7,18 @@ namespace Alexander.Gui;
 internal static class Program {
 	[STAThread]
 	public static void Main(string[] args) {
+		// A see-through window (Settings > See-through) on Uno 6.7's Win32 host leaves stale pixels
+		// with the GPU renderers (unoplatform/uno#24926): with a backdrop on, draw in software.
+		// Decided at start, so changing the backdrop shows its best after the next restart.
+		try {
+			if (GuiStore.LoadSettings().Backdrop != "none") {
+				Uno.UI.FeatureConfiguration.Rendering.UseOpenGLOnWin32 = false;
+				Uno.UI.FeatureConfiguration.Rendering.UseVulkanOnWin32 = false;
+			}
+		}
+		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) {
+		}
+
 		var host = UnoPlatformHostBuilder.Create()
 			.App(() => new App())
 			.UseX11()
@@ -14,7 +26,7 @@ internal static class Program {
 			.UseMacOS()
 			.UseWin32()
 			.Build();
-
+		
 		host.Run();
 	}
 }

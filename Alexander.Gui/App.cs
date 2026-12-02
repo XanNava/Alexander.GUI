@@ -56,13 +56,33 @@ internal static class Diagnostics {
 	// Set by MainWindow: where message dialogs appear.
 	public static Func<XamlRoot?>? DialogRoot { get; set; }
 
+	// Set by MainWindow: called (UI thread) when an error is shown, to save
+	// the app state as it was then.
+	public static Action<string>? ProblemShown { get; set; }
+
 	// Appends to gui.log in the background; shows a dialog unless quiet.
 	// Safe from any thread.
 	public static void Report(string context, Exception exception, bool quiet = false) {
 		_ = WriteLogAsync($"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {context}: {exception}{Environment.NewLine}");
 
 		if (!quiet) {
-			UiThread.Post(() => ShowAsync(context, exception.Message).Forget("Showing a message"), DispatcherQueuePriority.Low);
+			UiThread.Post(() => {
+				ProblemShown?.Invoke(context);
+				ShowAsync(context, exception.Message).Forget("Showing a message");
+			}, DispatcherQueuePriority.Low);
+		}
+	}
+
+	// Any dialog, one at a time with the message dialogs (two open at once
+	// is an error). Waits its turn if one is showing.
+	public static async Task<ContentDialogResult> ShowDialogAsync(ContentDialog dialog) {
+		await DialogGate.WaitAsync();
+
+		try {
+			return await dialog.ShowAsync();
+		}
+		finally {
+			DialogGate.Release();
 		}
 	}
 
@@ -75,11 +95,33 @@ internal static class Diagnostics {
 		await DialogGate.WaitAsync();
 
 		try {
+			// Selectable, scrolls when long, and Copy puts the title and
+			// message on the clipboard without closing the dialog.
 			var dialog = new ContentDialog {
 				Title = title,
-				Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap },
+				Content = new ScrollViewer {
+					MaxHeight = 420,
+					VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+					HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+					Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true }
+				},
 				CloseButtonText = "OK",
+				SecondaryButtonText = "Copy",
+				DefaultButton = ContentDialogButton.Close,
 				XamlRoot = root
+			};
+
+			dialog.SecondaryButtonClick += (_, args) => {
+				args.Cancel = true;
+
+				try {
+					PlatformShell.CopyText($"{title}\n\n{message}");
+					dialog.SecondaryButtonText = "Copied";
+				}
+				catch (Exception exception) {
+					dialog.SecondaryButtonText = "Couldn't copy";
+					Report("Copying a message", exception, quiet: true);
+				}
 			};
 
 			await dialog.ShowAsync();
@@ -126,6 +168,10 @@ internal static class TaskExtensions {
 // Paths baked in at build time from Directory.Build.props (AssemblyMetadata).
 internal static class BuildDefaults {
 	public static string? ShellProject => Metadata("AlexanderShellProject");
+
+	public static string? PanelsProject => Metadata("AlexanderPanelsProject");
+
+	public static string? GuiProject => Metadata("AlexanderGuiProject");
 
 	private static string? Metadata(string key) {
 		return typeof(BuildDefaults).Assembly

@@ -1,0 +1,372 @@
+<!--
+  Command window - visuals. Shown inside every command window (the GUI keeps
+  the Shell, the output so far and the history; this is what you see and
+  type into). Saved changes show at once in the running GUI - the Shell
+  keeps running, and the output and history stay.
+
+  The logic (CommandWindowPanel.cs) finds parts by x:Name: HeaderBar,
+  HeaderText, SearchCount, SearchBox, MatchCase, CopyButton, RestartButton,
+  ViewsButton, Output, Measurer, InputBar, Prompt, Input, GhostHost, Ghost,
+  and (optional) OutputGrip, ClearOutput, OutputHistory, OutputMinimize, OutputBox.
+  Resources: MatchBrush (a search match's highlight).
+
+  Output rows (the ItemTemplate): the Grid tagged "line" is the row; inside
+  it, the collapse toggle (TextBlock tagged "toggle", on commands), then the
+  Grid that slides sideways: a Canvas (the search highlights, drawn by the
+  logic) under the TextBlock (the line).
+-->
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Grid.Resources>
+    <SolidColorBrush x:Key="MatchBrush" Color="#B0FF8C00" />
+    <!-- Behind the words that make a line count as an error (ERR) or a
+         warning (WRN); always shown. The search's MatchBrush goes over them. -->
+    <SolidColorBrush x:Key="ErrorWordBrush" Color="#70F14C4C" />
+    <SolidColorBrush x:Key="WarningWordBrush" Color="#70E5A23C" />
+  </Grid.Resources>
+  <!-- Header, then the input line (at the top, like the Worker window's
+       boxes; it grows as lines are added), then room left over, then the
+       output's bar (OutputGrip to drag, the Output header and its buttons)
+       and the output (OutputBox). The output's row is very heavy so it
+       takes all the room until it's dragged to a set height; the logic
+       resizes row 4 (and folds it with OutputMinimize). -->
+  <Grid.RowDefinitions>
+    <RowDefinition Height="Auto" />
+    <RowDefinition Height="Auto" />
+    <RowDefinition Height="*" />
+    <RowDefinition Height="Auto" />
+    <RowDefinition Height="1000*" />
+    <RowDefinition Height="Auto" />
+  </Grid.RowDefinitions>
+
+  <!-- Folder · layer · status, then search: the box, ↑ ↓ (the previous /
+       next matching line from the picked one), Aa (match case), H (highlight
+       only: keep every line, just mark the matches); then Copy, Restart (only
+       while it's needed) and the Shell's service views. Every control on the
+       bar is 30 high (MinHeight 0 lets the box be). -->
+  <Grid x:Name="HeaderBar" Padding="0,3,6,3" ColumnSpacing="4">
+    <Grid.Resources>
+      <Style TargetType="Button">
+        <Setter Property="Height" Value="30" />
+        <Setter Property="MinHeight" Value="0" />
+        <Setter Property="Padding" Value="10,0" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+      </Style>
+      <Style TargetType="ToggleButton">
+        <Setter Property="Height" Value="30" />
+        <Setter Property="MinHeight" Value="0" />
+        <Setter Property="MinWidth" Value="30" />
+        <Setter Property="Padding" Value="8,0" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+      </Style>
+    </Grid.Resources>
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="*" />
+      <ColumnDefinition Width="Auto" />
+      <ColumnDefinition Width="Auto" />
+      <ColumnDefinition Width="Auto" />
+      <ColumnDefinition Width="Auto" />
+      <ColumnDefinition Width="Auto" />
+      <ColumnDefinition Width="Auto" />
+      <ColumnDefinition Width="Auto" />
+      <ColumnDefinition Width="Auto" />
+    </Grid.ColumnDefinitions>
+    <TextBlock x:Name="HeaderText" Margin="10,0,6,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+    <TextBlock x:Name="SearchCount" Grid.Column="1" FontSize="12" Margin="6,0,2,0" VerticalAlignment="Center" Visibility="Collapsed" />
+    <TextBox x:Name="SearchBox" Grid.Column="2" Width="220" Height="30" MinHeight="0" Padding="8,5,6,0" VerticalAlignment="Center"
+             PlaceholderText="Search output"
+             ToolTipService.ToolTip="Only the lines containing this (any case unless Aa is on), each match highlighted. Enter: next match, Shift+Enter: previous, Esc: clear" />
+    <Button x:Name="PreviousMatch" Grid.Column="3" Content="↑" MinWidth="30" Padding="6,0"
+            ToolTipService.ToolTip="The previous line with a match, from the one picked (Shift+Enter in the box)" />
+    <Button x:Name="NextMatch" Grid.Column="4" Content="↓" MinWidth="30" Padding="6,0"
+            ToolTipService.ToolTip="The next line with a match, from the one picked (Enter in the box)" />
+    <ToggleButton x:Name="MatchCase" Grid.Column="5" Content="Aa"
+                  ToolTipService.ToolTip="Match case: only text with the same capitals as the search" />
+    <ToggleButton x:Name="HighlightOnly" Grid.Column="6" Content="H"
+                  ToolTipService.ToolTip="Highlight only: keep every line, just mark the matches (off: only matching lines show)" />
+    <Button x:Name="RestartButton" Grid.Column="7" Content="Restart"
+            ToolTipService.ToolTip="Stop this window's Shell and start a new one" />
+    <Button x:Name="ViewsButton" Grid.Column="8" Content="Views ▾"
+            ToolTipService.ToolTip="Open one of this Shell's service views" />
+  </Grid>
+
+  <!-- The output: one row per line, never wrapped - a long one is cut off
+       and slides sideways (Shift+wheel, a tilt wheel, or dragging it).
+       Lines are picked like files (click, Ctrl/Shift+click) and copied
+       from the right-click menu or Ctrl+C. -->
+  <!-- The output's bar, like the Worker window's: drag OutputGrip to make
+       the output taller or shorter; Copy, Clear, History (the folder's
+       .terminal.log in the Text editor) and OutputMinimize (fold it down to
+       this line). -->
+  <StackPanel Grid.Row="3" Spacing="1" Padding="6,0,6,2">
+    <Border x:Name="OutputGrip" Height="8" Background="Transparent" ToolTipService.ToolTip="Drag to make the output taller or shorter">
+      <Border Width="48" Height="3" CornerRadius="2" Background="#66808080" HorizontalAlignment="Center" VerticalAlignment="Center" />
+    </Border>
+    <Grid>
+      <!-- ▾ / ▴ at the start of the line (like the cards' fold arrows), then the title. -->
+      <StackPanel Orientation="Horizontal" Spacing="2">
+        <Button x:Name="OutputMinimize" Content="&#x25BE;" FontSize="17" Height="24" Width="30" Padding="0,0,0,2" MinWidth="0" MinHeight="0" VerticalAlignment="Center"
+                Background="Transparent" BorderThickness="0"
+                ToolTipService.ToolTip="Minimize the output to this line" />
+        <TextBlock Text="Output" FontWeight="SemiBold" VerticalAlignment="Center" />
+      </StackPanel>
+      <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right">
+        <Button x:Name="CopyButton" Content="Copy" FontSize="12" Height="24" Padding="8,0" MinHeight="0" VerticalAlignment="Center"
+                ToolTipService.ToolTip="Copy all of this window's output to the clipboard" />
+        <Button x:Name="ClearOutput" Content="Clear" FontSize="12" Height="24" Padding="8,0" MinHeight="0" VerticalAlignment="Center"
+                ToolTipService.ToolTip="Clear this window's output (the folder's .terminal.log keeps everything - History)" />
+        <Button x:Name="OutputHistory" Content="History" FontSize="12" Height="24" Padding="8,0" MinHeight="0" VerticalAlignment="Center"
+                ToolTipService.ToolTip="Open this folder's .terminal.log - every command and its output - in the Text editor" />
+      </StackPanel>
+    </Grid>
+  </StackPanel>
+
+  <Grid x:Name="OutputBox" Grid.Row="4">
+  <Grid.RowDefinitions>
+    <RowDefinition Height="*" />
+    <RowDefinition Height="Auto" />
+  </Grid.RowDefinitions>
+  <ListView x:Name="Output" SelectionMode="Extended" IsItemClickEnabled="False">
+    <ListView.Resources>
+      <x:Double x:Key="ListViewItemMinHeight">0</x:Double>
+    </ListView.Resources>
+    <ListView.ItemContainerStyle>
+      <Style TargetType="ListViewItem">
+        <Setter Property="MinHeight" Value="0" />
+        <Setter Property="Padding" Value="8,0,8,0" />
+        <Setter Property="Margin" Value="0" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      </Style>
+    </ListView.ItemContainerStyle>
+    <ListView.ItemTemplate>
+      <DataTemplate>
+        <Grid Tag="line" Background="{Binding RowBackground}">
+          <!-- Indent: how deep it is in the worker list (sub-workers, Output). -->
+          <StackPanel Orientation="Horizontal" Margin="{Binding Indent}">
+            <!-- At the start of every line, a fixed slot (so text lines up):
+                 on a command (its echo) that has output, ▾ hides that output
+                 and ▸ shows it again. Tag "toggle": the logic acts on a
+                 click on it. -->
+            <Grid Width="20" Margin="0,0,4,0">
+              <!-- A line inside a group: a thin guide; a click on it (Tag
+                   "fold") folds the group and shows its heading. Under the
+                   arrow, so it never takes the arrow's click. -->
+              <Border Tag="fold" Visibility="{Binding GuideVisibility}" Background="Transparent"
+                      ToolTipService.ToolTip="Fold this group">
+                <Border Width="2" HorizontalAlignment="Center" Background="#55808080" IsHitTestVisible="False" />
+              </Border>
+              <Border Tag="toggle" Visibility="{Binding ToggleVisibility}" CornerRadius="3" Background="#22808080" VerticalAlignment="Center"
+                      ToolTipService.ToolTip="Hide or show this command's output">
+                <TextBlock Text="{Binding Toggle}" Foreground="{Binding Brush}" FontFamily="{Binding Font}"
+                           FontSize="{Binding Size}" HorizontalAlignment="Center" IsHitTestVisible="False" />
+              </Border>
+              <!-- The workers table's add line (its last row): a + where the arrow goes; a click on the line makes a worker. -->
+              <TextBlock Text="+" Visibility="{Binding AddVisibility}" Foreground="{Binding AddBrush}" FontWeight="Bold" FontFamily="{Binding Font}"
+                         FontSize="{Binding Size}" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" />
+            </Grid>
+            <Grid>
+              <Grid.RenderTransform>
+                <TranslateTransform />
+              </Grid.RenderTransform>
+              <Canvas IsHitTestVisible="False" />
+              <!-- The text, then (greyed) when it's from - a TL;DR's date. -->
+              <!-- A worker's prompt row: its AI prompt in a text box (kept when it
+                   loses focus; Enter keeps it too) and a play button (Tag
+                   "promptplay": the logic acts on a click) that runs the worker. -->
+              <StackPanel Orientation="Horizontal" Spacing="6" Visibility="{Binding PromptVisibility}">
+                <TextBlock Text="prompt" Foreground="{Binding Brush}" FontFamily="{Binding Font}" FontSize="{Binding Size}"
+                           VerticalAlignment="Center" Opacity="0.7" />
+                <TextBox Tag="prompt" Text="{Binding PromptText, Mode=TwoWay}" Width="{Binding PromptWidth}" Height="24" MinHeight="0"
+                         Padding="6,2,6,0" FontFamily="{Binding Font}" FontSize="{Binding Size}" IsSpellCheckEnabled="False"
+                         PlaceholderText="What this worker asks the AI"
+                         ToolTipService.ToolTip="The worker's AI prompt (its first AI step). Click away or press Enter to keep it. Right-click the row: Edit value, for a bigger box." />
+                <Border Tag="promptplay" CornerRadius="3" Padding="8,0" Background="#2236B37E" VerticalAlignment="Center" Height="22"
+                        ToolTipService.ToolTip="Run this worker">
+                  <TextBlock Text="&#x25B6;" Foreground="#36B37E" FontSize="{Binding Size}" VerticalAlignment="Center" IsHitTestVisible="False" />
+                </Border>
+                <!-- The gear, at the end of the prompt (Tag "promptgear": the logic acts on a click): shows or
+                     hides a row under this one with the settings of the worker's first AI step - the same
+                     line of toggles the Worker window shows under an AI step. -->
+                <Border Tag="promptgear" CornerRadius="3" Padding="7,0" Background="{Binding GearBackground}" VerticalAlignment="Center" Height="22"
+                        ToolTipService.ToolTip="Settings for this AI step: autocompact (400K or keep 1M), this model only, sub-workers, best-guess answers. Click to show or hide the line of toggles under this row. Blue: it has settings of its own.">
+                  <FontIcon Glyph="&#xE713;" Foreground="{Binding GearForeground}" FontSize="{Binding Size}" VerticalAlignment="Center" IsHitTestVisible="False" />
+                </Border>
+              </StackPanel>
+              <!-- A worker's settings row (under its prompt, while its gear is open): the line of toggles
+                   (AiStepSettingsLine) is put in here by the logic. -->
+              <Border Tag="aisettings" Visibility="{Binding SettingsVisibility}" VerticalAlignment="Center" />
+
+              <StackPanel Orientation="Horizontal" Visibility="{Binding PlainVisibility}">
+                <TextBlock Text="{Binding Text}" Foreground="{Binding Brush}" FontWeight="{Binding Weight}"
+                           FontFamily="{Binding Font}" FontSize="{Binding Size}" TextWrapping="NoWrap" />
+                <TextBlock Text="{Binding Suffix}" Visibility="{Binding SuffixVisibility}" Opacity="0.45" Margin="12,0,0,0"
+                           FontFamily="{Binding Font}" FontSize="{Binding Size}" TextWrapping="NoWrap" />
+              </StackPanel>
+            </Grid>
+            <!-- While it's hidden: how many lines (a click shows them too). -->
+            <Border Tag="toggle" Visibility="{Binding HiddenCountVisibility}" Margin="10,0,0,0" Padding="6,0"
+                    CornerRadius="3" Background="#22808080" VerticalAlignment="Center"
+                    ToolTipService.ToolTip="Show this command's output">
+              <TextBlock Text="{Binding HiddenCount}" Foreground="{Binding Brush}" FontFamily="{Binding Font}"
+                         FontSize="{Binding Size}" IsHitTestVisible="False" />
+            </Border>
+          </StackPanel>
+          <!-- On a command: how many lines of its output have warnings (WRN)
+               and errors (ERR), at the far right - over the line's text, on
+               the output's own background, when the line is long. -->
+          <!-- The right-hand side of a row is laid out from the left (the panel works out where: PlaceColumns - the
+               columns start after the longest worker name, so a column made narrower pulls the ones to its right in):
+               the chips below in the room before the columns (ChipsWidth), right-aligned against them, then the
+               cells, the cost / time slots and the ERR room, each at its own start (CellsMargin, SlotsMargin, ErrMargin). -->
+          <Grid HorizontalAlignment="Left" Width="{Binding ChipsWidth}" Margin="{Binding ChipsMargin}" VerticalAlignment="Center">
+          <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right" VerticalAlignment="Center"
+                      Background="{Binding Backdrop}" Padding="6,0,0,0">
+            <!-- On a group of output: TL;DR - sum it up with AI (one request).
+                 Tag "tldr": the logic acts on a click on it. -->
+            <Border Tag="tldr" Visibility="{Binding TldrVisibility}" CornerRadius="3" Padding="6,0" Background="{Binding TldrBackground}"
+                    ToolTipService.ToolTip="Sum this output up with AI - one request to your default AI client (the usual limits and budget apply). Green: it has one.">
+              <TextBlock Text="{Binding TldrLabel}" Foreground="{Binding TldrForeground}" FontFamily="{Binding Font}"
+                         FontSize="{Binding Size}" IsHitTestVisible="False" />
+            </Border>
+            <!-- Its TL;DR versions: which one is shown; click for the others. -->
+            <Border Tag="tldrversion" Visibility="{Binding VersionVisibility}" CornerRadius="3" Padding="6,0" Background="#22808080"
+                    ToolTipService.ToolTip="TL;DR versions - pick another">
+              <TextBlock Text="{Binding VersionLabel}" Foreground="{Binding Brush}" FontFamily="{Binding Font}"
+                         FontSize="{Binding Size}" IsHitTestVisible="False" />
+            </Border>
+            <!-- A line of output: how long until the next came (when it has no slots). -->
+            <TextBlock Text="{Binding TookText}" Visibility="{Binding TookVisibility}" Opacity="0.5" VerticalAlignment="Center"
+                       FontFamily="{Binding Font}" FontSize="{Binding Size}"
+                       ToolTipService.ToolTip="How long until the next line came - this step's time" />
+            <!-- Time and cost as chips - only where there are no slots (a TL;DR's own cost). -->
+            <Border Visibility="{Binding SpentVisibility}" CornerRadius="3" Padding="6,0" Background="#22808080"
+                    ToolTipService.ToolTip="Time on this command: its own, plus half of the gap before and after it (a gap longer than the gear's limit is a break; sleep mode never counts)">
+              <TextBlock Text="{Binding SpentText}" Foreground="{Binding Brush}" FontFamily="{Binding Font}" FontSize="{Binding Size}" />
+            </Border>
+            <Border Visibility="{Binding CostVisibility}" CornerRadius="3" Padding="6,0" Background="#2236B37E"
+                    ToolTipService.ToolTip="What the AI requests in this output cost (its usage lines added up)">
+              <TextBlock Text="{Binding CostText}" Foreground="#36B37E" FontWeight="SemiBold"
+                         FontFamily="{Binding Font}" FontSize="{Binding Size}" />
+            </Border>
+            <Border Visibility="{Binding WarningVisibility}" CornerRadius="3" Padding="6,0" Background="#33E5A23C"
+                    ToolTipService.ToolTip="Lines of this command's output with a warning">
+              <TextBlock Text="{Binding WarningText}" Foreground="#E5A23C" FontWeight="SemiBold"
+                         FontFamily="{Binding Font}" FontSize="{Binding Size}" />
+            </Border>
+            <!-- A worker (the worker list at the top): its open TODO steps and
+                 unanswered questions. -->
+            <Border Visibility="{Binding TodoVisibility}" CornerRadius="3" Padding="6,0" Background="#333794FF"
+                    ToolTipService.ToolTip="Open TODO steps">
+              <TextBlock Text="{Binding TodoText}" Foreground="#3794FF" FontWeight="SemiBold"
+                         FontFamily="{Binding Font}" FontSize="{Binding Size}" />
+            </Border>
+            <Border Visibility="{Binding QuestionVisibility}" CornerRadius="3" Padding="6,0" Background="#33C586C0"
+                    ToolTipService.ToolTip="Questions waiting on you">
+              <TextBlock Text="{Binding QuestionText}" Foreground="#C586C0" FontWeight="SemiBold"
+                         FontFamily="{Binding Font}" FontSize="{Binding Size}" />
+            </Border>
+            <!-- A worker (and the ledger above the workers): its columns, each
+                 as wide as that column's widest value, shaded in turn; the
+                 hover tip says what it is. -->
+          </StackPanel>
+          </Grid>
+          <Border HorizontalAlignment="Left" VerticalAlignment="Center" Margin="{Binding CellsMargin}" Background="{Binding Backdrop}">
+            <ItemsControl ItemsSource="{Binding Cells}" IsTabStop="False">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <StackPanel Orientation="Horizontal" />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Grid Width="{Binding Width}" Background="{Binding Background}" ToolTipService.ToolTip="{Binding Tip}">
+                    <TextBlock Text="{Binding Text}" Foreground="{Binding Foreground}" FontFamily="{Binding Font}" Margin="6,0"
+                               FontSize="{Binding Size}" FontWeight="{Binding Weight}" TextTrimming="None" TextWrapping="NoWrap" HorizontalAlignment="Right" />
+                    <!-- The ledger's cells (the header line, as in a database table): a grip at the right edge (Tag "colgrip")
+                         to drag the column wider or narrower - the columns to its right move with it; double-click fits it,
+                         again closes it. The same little line as every TableView's, in the group's colour (GripBrush;
+                         Shared\TableView.cs: TableLook.Grip). -->
+                    <Border Tag="colgrip" Visibility="{Binding GripVisibility}" Width="8" HorizontalAlignment="Right"
+                            Background="#01000000">
+                      <Border Width="2" HorizontalAlignment="Right" Margin="0,2,0,2" Background="{Binding GripBrush}" IsHitTestVisible="False" />
+                    </Border>
+                  </Grid>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </Border>
+            <!-- A group of output (or a slow line): its cost and time under the
+                 worker list's Cost and Time columns - empty ones keep the room. -->
+            <Border HorizontalAlignment="Left" VerticalAlignment="Center" Margin="{Binding SlotsMargin}" Background="{Binding Backdrop}">
+              <ItemsControl ItemsSource="{Binding SlotCells}" IsTabStop="False">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <StackPanel Orientation="Horizontal" />
+                  </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate>
+                    <Grid Width="{Binding Width}" ToolTipService.ToolTip="{Binding Tip}">
+                      <TextBlock Text="{Binding Text}" Foreground="{Binding Foreground}" FontFamily="{Binding Font}" Margin="6,0"
+                                 FontSize="{Binding Size}" TextWrapping="NoWrap" HorizontalAlignment="Right" />
+                    </Grid>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </Border>
+            <!-- After the last column of every row: room for ERR (empty when there's none). -->
+            <Grid Width="{Binding ErrorSlotWidth}" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="{Binding ErrMargin}" Background="{Binding Backdrop}">
+              <Border Visibility="{Binding ErrorVisibility}" CornerRadius="3" Padding="6,0" Background="#33F14C4C" HorizontalAlignment="Right"
+                      ToolTipService.ToolTip="Lines with an error">
+                <TextBlock Text="{Binding ErrorText}" Foreground="#F14C4C" FontWeight="SemiBold"
+                           FontFamily="{Binding Font}" FontSize="{Binding Size}" />
+              </Border>
+            </Grid>
+        </Grid>
+      </DataTemplate>
+    </ListView.ItemTemplate>
+  </ListView>
+
+  <!-- Never seen: measures text for the highlights (in the tree, so it
+       measures with the real fonts). -->
+  <TextBlock x:Name="Measurer" Opacity="0" IsHitTestVisible="False" TextWrapping="NoWrap"
+             HorizontalAlignment="Left" VerticalAlignment="Top" />
+
+  <!-- Under the output, only while the workers table is wider than the panel: scrolls that table sideways (the
+       logic sets it up; Shift+wheel and dragging a row of the table do the same). -->
+  <ScrollBar x:Name="SheetScroll" Grid.Row="1" Orientation="Horizontal" Visibility="Collapsed"
+             ToolTipService.ToolTip="The workers table is wider than this panel: scroll it sideways (Shift+wheel or drag a row of it does too)" />
+  </Grid>
+
+  <!-- Under the output: time spent and what the AI cost - this window's
+       commands, its folder's workers, both together (and "Sleeping"). -->
+  <Border Grid.Row="5" Padding="10,3,10,4" BorderBrush="#33808080" BorderThickness="0,1,0,0">
+    <TextBlock x:Name="Totals" FontSize="12" Opacity="0.75" TextTrimming="CharacterEllipsis"
+               ToolTipService.ToolTip="Time: each command's (and worker run's) own time, plus half of the gap before and after it - a gap longer than the gear's limit is a break, and sleep mode never counts. Cost: the AI requests' usage lines added up." />
+  </Border>
+
+  <!-- The prompt and what you type, at the top under the header. The box
+       wraps and grows (Shift+Enter adds a line, Enter runs it); the grey
+       suggestion (Ghost) is drawn over the box, after what's typed. -->
+  <Grid x:Name="InputBar" Grid.Row="1" Margin="6,0,6,4" Padding="0,2" CornerRadius="4"
+        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="Auto" />
+      <ColumnDefinition Width="*" />
+      <ColumnDefinition Width="Auto" />
+    </Grid.ColumnDefinitions>
+    <TextBlock x:Name="Prompt" Margin="10,6,4,0" VerticalAlignment="Top" />
+    <TextBox x:Name="Input" Grid.Column="1" BorderThickness="0" Background="Transparent" IsSpellCheckEnabled="False"
+             AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="240" ScrollViewer.VerticalScrollBarVisibility="Auto"
+             PlaceholderText="Type a command (Enter runs, Shift+Enter new line, Tab completes, ↑/↓ history)" />
+    <Grid x:Name="GhostHost" Grid.Column="1" IsHitTestVisible="False">
+      <TextBlock x:Name="Ghost" IsHitTestVisible="False" TextWrapping="NoWrap" HorizontalAlignment="Left"
+                 VerticalAlignment="Top" Visibility="Collapsed" />
+    </Grid>
+    <!-- + : add something from here - Commands, Workers, Services, Utilities. -->
+    <Button x:Name="AddButton" Grid.Column="2" Content="+" Height="26" MinWidth="26" MinHeight="0" Padding="6,0"
+            Margin="2,0,4,0" VerticalAlignment="Top"
+            ToolTipService.ToolTip="Add: commands, workers, services, utilities" />
+  </Grid>
+</Grid>

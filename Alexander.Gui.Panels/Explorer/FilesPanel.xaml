@@ -1,0 +1,57 @@
+<!--
+  Files - visuals. Saved changes show at once in the running GUI.
+  The logic (FilesPanel.cs) finds parts by x:Name: Root, Top, Up,
+  FolderLabel, Refresh, Options, SelectToggle, DepthBox, FilterBox,
+  CopyButton, FoldButton, StopButton, Status, List.
+  Spacing, padding and control heights come from theme.json (set in code);
+  the rows' template too, since it's built from theme.json's "files".
+-->
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      x:Name="Root" Padding="4" RowSpacing="4">
+  <Grid.RowDefinitions>
+    <RowDefinition Height="Auto" />
+    <RowDefinition Height="Auto" />
+    <RowDefinition Height="Auto" />
+    <RowDefinition Height="*" />
+  </Grid.RowDefinitions>
+
+  <!-- The folder being listed, with ↑ (its parent) and ⟳ (list again). -->
+  <Grid x:Name="Top" ColumnSpacing="4">
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="Auto" />
+      <ColumnDefinition Width="*" />
+      <ColumnDefinition Width="Auto" />
+    </Grid.ColumnDefinitions>
+    <Button x:Name="Up" Content="↑" ToolTipService.ToolTip="List the parent folder" />
+    <TextBlock x:Name="FolderLabel" Grid.Column="1" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+    <Button x:Name="Refresh" Grid.Column="2" Content="⟳" ToolTipService.ToolTip="List again" />
+  </Grid>
+
+  <!-- ☑ picks several; depth; name filter; copy paths; fold all; stop. -->
+  <Grid x:Name="Options" Grid.Row="1" ColumnSpacing="4">
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="Auto" />
+      <ColumnDefinition Width="Auto" />
+      <ColumnDefinition Width="*" />
+      <ColumnDefinition Width="Auto" />
+      <ColumnDefinition Width="Auto" />
+      <ColumnDefinition Width="Auto" />
+    </Grid.ColumnDefinitions>
+    <ToggleButton x:Name="SelectToggle" Content="☑ Select"
+                  ToolTipService.ToolTip="Pick several files (a tick box in front of each row). Ticking a type's header picks all its files." />
+    <ComboBox x:Name="DepthBox" Grid.Column="1" ToolTipService.ToolTip="Which files: just this folder's, or its subfolders' too" />
+    <TextBox x:Name="FilterBox" Grid.Column="2" PlaceholderText="Filter by name (* and ? work)" />
+    <Button x:Name="CopyButton" Grid.Column="3" Content="Copy path"
+            ToolTipService.ToolTip="Copy the full path of every selected file to the clipboard, one per line" />
+    <Button x:Name="FoldButton" Grid.Column="4" Content="⊟"
+            ToolTipService.ToolTip="Fold every file type into one line (again to unfold them all)" />
+    <Button x:Name="StopButton" Grid.Column="5" Content="Stop" Visibility="Collapsed"
+            ToolTipService.ToolTip="Stop listing; keep what's found so far" />
+  </Grid>
+
+  <TextBlock x:Name="Status" Grid.Row="2" Margin="2,0,2,0" TextTrimming="CharacterEllipsis" />
+
+  <!-- A header row per file type (▾ folds it), then that type's files. -->
+  <ListView x:Name="List" Grid.Row="3" SelectionMode="Single" IsDoubleTapEnabled="True" CanDragItems="True" />
+</Grid>

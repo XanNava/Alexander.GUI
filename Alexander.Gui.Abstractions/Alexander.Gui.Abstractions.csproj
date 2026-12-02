@@ -1,0 +1,21 @@
+<Project Sdk="Uno.Sdk/6.7.30">
+
+  <!--
+    What hot-loaded panels are written against: PanelLogic, IPanelHost and
+    the data the GUI hands them. Loaded once, by the GUI, and shared with
+    every generation of Alexander.Gui.Panels - so change it only when the
+    GUI is rebuilt and restarted too.
+  -->
+  <PropertyGroup>
+    <TargetFrameworks>net10.0-desktop</TargetFrameworks>
+    <OutputType>Library</OutputType>
+    <UnoSingleProject>true</UnoSingleProject>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- The code's namespace is Alexander.Gui.Panels; this one only names
+         Uno's generated types, which mustn't clash with the Panels project's. -->
+    <RootNamespace>Alexander.Gui.Abstractions</RootNamespace>
+    <UnoFeatures></UnoFeatures>
+  </PropertyGroup>
+
+</Project>

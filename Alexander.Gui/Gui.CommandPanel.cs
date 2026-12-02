@@ -1,81 +1,48 @@
-using System.Collections.ObjectModel;
-
+using Alexander.Gui.Panels;
 using Alexander.Hosting;
 
 using Microsoft.UI.Dispatching;
-using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Input;
-using Microsoft.UI.Xaml.Markup;
-using Microsoft.UI.Xaml.Media;
 
 using Windows.ApplicationModel.DataTransfer;
-using Windows.System;
 
 using DispatcherQueuePriority = Microsoft.UI.Dispatching.DispatcherQueuePriority;
 
 namespace Alexander.Gui;
 
-// One line of command-window output. Immutable: a theme change replaces
-// the lines rather than notifying.
-public sealed class OutputLine(string text, Brush brush, Windows.UI.Text.FontWeight weight) {
-	public string Text { get; } = text;
-	public Brush Brush { get; } = brush;
-	public Windows.UI.Text.FontWeight Weight { get; } = weight;
-}
-
 // A command window: the front end for one Shell process. The Shell does
 // the work - builds and loads Core, runs commands, handles /rebuild - and
-// this shows its progress and output and sends it what you type. Folders
-// can be sent or dropped in, and the Shell's service views opened from
-// the Views button.
+// this keeps what has to outlive any reload: the Shell session, the output
+// so far, the command history, and the loading bar (while the Shell starts or
+// builds / loads Core the window is greyed out and takes no input: Gate).
+//
+// What you see and type into is a hot panel (Alexander.Gui.Panels,
+// Command/CommandWindowPanel - [Panel] id "command"), shown inside this
+// one: it reads and drives this window through ICommandSession, so its
+// look and behaviour reload while the GUI (and the Shell) keep running.
 //
 // Never blocks the UI thread: every Shell interaction is awaited, and
-// output is appended in batches at low priority so a flood of lines (a
+// output is passed on in batches at low priority so a flood of lines (a
 // build log) can't starve typing.
-internal sealed class CommandPanel : UserControl, IPanel {
-	private enum LineKind { Output, Error, Echo, Notice }
-
-	private const string LineTemplate = """
-		<DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
-			<TextBlock Text="{Binding Text}" Foreground="{Binding Brush}" FontWeight="{Binding Weight}"
-				TextWrapping="Wrap" IsTextSelectionEnabled="True" />
-		</DataTemplate>
-		""";
-
-	// Terminal-tight rows instead of the default touch-friendly ListView items.
-	private const string LineStyle = """
-		<Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="ListViewItem">
-			<Setter Property="MinHeight" Value="0" />
-			<Setter Property="Padding" Value="8,0,8,0" />
-			<Setter Property="Margin" Value="0" />
-			<Setter Property="HorizontalContentAlignment" Value="Stretch" />
-		</Style>
-		""";
+internal sealed class CommandPanel : UserControl, IPanel, ICommandSession, IPanelTools, IGatedPanel, IOutputPanel {
+	public const string ViewId = "command";
 
 	private readonly IWorkbench workbench;
-	private readonly Grid headerBar = new();
-	private readonly Grid inputBar = new();
-	private readonly TextBlock header = new();
-	private readonly Button viewsButton = new();
-	private readonly Button restartButton = new();
-	private readonly ListView output = new();
-	private readonly ObservableCollection<OutputLine> lines = [];
-	private readonly List<(string Text, LineKind Kind)> lineKinds = [];
-	private readonly TextBlock prompt = new();
-	private readonly TextBox input = new();
+	private readonly Grid root = new();
+	private readonly HotPanel view;
+	private readonly PanelOutputPane outputPane;   // its output log (the terminal panel inside writes to it too)
+	private readonly PanelLoadingLayer layer;
+	private PanelGateLoad? coreLoad;   // open while the Shell starts or Core builds / loads
+	private bool coreFailed;   // the last build failed (until Core's ready again)
+
+	// The output (oldest first, trimmed to the settings' limit), and lines
+	// waiting to be passed on in the next batch.
+	private readonly List<CommandLine> lines = [];
+	private readonly List<CommandLine> pendingLines = [];
+	private bool flushScheduled;
 
 	private readonly List<string> history;
-	private int historyIndex;
-
-	private IReadOnlyList<string> completions = [];
-	private int completionIndex = -1;
-	private int completionRequest;
-	private bool applyingCompletion;
-
-	private readonly List<(string Text, LineKind Kind)> pendingLines = [];
-	private bool flushScheduled;
 
 	private readonly string launchFolder;
 	private string? restoreFolder;
@@ -89,7 +56,6 @@ internal sealed class CommandPanel : UserControl, IPanel {
 
 		ContentId = restore?.ContentId ?? $"{PanelKinds.Command}:{Guid.NewGuid():N}";
 		history = restore?.History.ToList() ?? [];
-		historyIndex = history.Count;
 		restoreFolder = folder ?? restore?.Folder;
 		restoreLayer = restore?.Layer;
 
@@ -99,26 +65,85 @@ internal sealed class CommandPanel : UserControl, IPanel {
 
 		Session = CreateSession();
 
-		BuildLayout();
-		ApplySettings(workbench.Settings, workbench.Theme);
-		UpdateHeader();
+		// Before the terminal panel inside is made: it asks for this window's output log as it attaches.
+		outputPane = new PanelOutputPane(workbench, "output:" + ViewId);
+		outputPane.OpenChanged += () => PanelTools.RaiseChanged(this);
 
-		// Docking re-parents the panel; land back at the newest output.
-		Loaded += (_, _) => {
-			ScrollToEnd();
-			input.Focus(FocusState.Programmatic);
+		view = new HotPanel(workbench, workbench.HotPanels, ViewId, restore: null, owner: this, session: this);
+
+		// The loading bar over the whole window while the Shell starts, or builds or loads Core
+		// (starting up, /rebuild, or a saved source change). The terminal is in a control of its
+		// own: disabling it while that goes on takes away the keyboard as well (the layer takes the
+		// pointer). The terminal inside shares this gate, so its own loads show in this bar too.
+		var contents = new UserControl {
+			Content = view,
+			IsTabStop = false,
+			HorizontalContentAlignment = HorizontalAlignment.Stretch,
+			VerticalContentAlignment = VerticalAlignment.Stretch
 		};
+
+		layer = new PanelLoadingLayer(Gate, contents);
+		root.Children.Add(contents);
+		root.Children.Add(layer);
+		Content = outputPane.Wrap(root);
+
+		ApplySettings(workbench.Settings, workbench.Theme);
+
+		// A folder dropped anywhere on the window becomes a /cd.
+		AllowDrop = true;
+		DragOver += OnDragOver;
+		Drop += OnDrop;
 
 		GotFocus += (_, _) => workbench.PanelFocused(this);
 	}
 
 	public ShellSession Session { get; private set; }
 
+	// What's loading in this window (the Shell, Core, the terminal's own loads) and whether it
+	// takes user input (PanelGate). Commands sent by other panels (RunAsync) still go through.
+	public PanelGate Gate { get; } = new();
+
+	// A command is running in this window (a restart of its Shell waits).
+	public bool IsBusy => running > 0;
+
 	public string ContentId { get; }
 
 	public FrameworkElement Element => this;
 
 	public bool IsTool => false;
+
+	// The tab's icon: the terminal panel's (inside it) - it gives its own, like its refresh and gear.
+	public PanelTabIcon? TabIcon => view.TabIcon;
+
+	// The tab bar's refresh and gear: the terminal panel's (inside it).
+	public bool CanRefresh => view.CanRefresh;
+
+	public bool IsRefreshing => view.IsRefreshing;
+
+	public bool HasSettings => view.HasSettings;
+
+	public bool SettingsOpen => view.SettingsOpen;
+
+	public string SettingsScope => view.SettingsScope;
+
+	// The output log every panel has: this window's, under the terminal.
+	public bool HasOutput => true;
+
+	public bool OutputOpen => outputPane.IsOpen;
+
+	public PanelOutputPane OutputPane => outputPane;
+
+	public void ToggleOutput() {
+		outputPane.Toggle();
+	}
+
+	public void Refresh() {
+		view.Refresh();
+	}
+
+	public void ToggleSettings() {
+		view.ToggleSettings();
+	}
 
 	public string Title {
 		get {
@@ -139,27 +164,54 @@ internal sealed class CommandPanel : UserControl, IPanel {
 	// Runs a command as if typed (echoed, added to the output). The Shell
 	// runs one command at a time, so these queue there, not here.
 	public async Task RunAsync(string text, bool echo = true) {
-		if (echo) {
-			Append($"{Session.State?.Prompt ?? ""}> {text}", LineKind.Echo);
+		// "--api-key" with no value: ask for it in a hidden box, so it never
+		// goes on the command line, the echo or the history (SecretFlags).
+		var sent = text;
+
+		if (SecretFlags.NeedsPrompt(text)) {
+			if (XamlRoot is null || await SecretFlags.AskAsync(XamlRoot, text) is not { } secret) {
+				Append(EchoOf(text), CommandLineKind.Echo);
+				Append("Cancelled - no key entered, nothing changed.", CommandLineKind.Notice);
+				return;
+			}
+
+			sent = SecretFlags.Fill(text, secret);
+		}
+
+		// Its echo gets when it finished (CommandLine.Ended): how long it ran.
+		var echoed = echo ? Append(EchoOf(text), CommandLineKind.Echo) : null;
+
+		// Sent while the Shell is still starting: held until it's ready (and
+		// back in its folder), then run - in the order they were typed. Start
+		// itself only runs commands once the Shell is ready, so never waits here.
+		if (!Session.IsReady && !Ready.IsCompleted) {
+			Append("Waiting for the Shell to start - this runs once it's ready.", CommandLineKind.Notice);
+
+			try {
+				await Ready;
+			}
+			catch (Exception) {
+				// Start reports its own failure; the check below says what's left.
+			}
 		}
 
 		if (!Session.IsReady) {
 			Append(
 				Session.IsRunning ? "The Shell is still starting - try again in a moment." : "The Shell isn't running. Use Restart.",
-				LineKind.Notice);
+				CommandLineKind.Notice);
 
 			return;
 		}
 
 		running++;
-		UpdateHeader();
+		StateUpdated();
 
 		try {
-			var result = await Session.RunAsync(text);
+			var result = await Session.RunAsync(sent);
 
 			if (!string.IsNullOrEmpty(result.Message)) {
 				var isError = result.Failed || result.Message.StartsWith("Error:", StringComparison.Ordinal);
-				Append(result.Message, isError ? LineKind.Error : LineKind.Notice);
+				Append(result.Message, isError ? CommandLineKind.Error : CommandLineKind.Notice);
 			}
 
 			// "rebuild" needs nothing here: the Shell rebuilds and reports
@@ -172,12 +224,23 @@ internal sealed class CommandPanel : UserControl, IPanel {
 			// Closing.
 		}
 		catch (Exception exception) {
-			Append($"Error: {exception.Message}", LineKind.Error);
+			Append($"Error: {exception.Message}", CommandLineKind.Error);
 		}
 		finally {
 			running--;
-			UpdateHeader();
+
+			if (echoed is not null) {
+				echoed.Ended = DateTimeOffset.Now;
+			}
+
+			StateUpdated();
 		}
+	}
+
+	// A command as echoed in the output: "cmd> " marks it as one you (or a
+	// panel) sent - the folder is in the header - with any --api-key hidden.
+	private static string EchoOf(string text) {
+		return $"cmd> {SecretFlags.Redact(text)}";
 	}
 
 	// What the folder explorer (and drag-and-drop) calls.
@@ -192,64 +255,54 @@ internal sealed class CommandPanel : UserControl, IPanel {
 
 	// Lines from outside the Shell (status messages from the GUI itself).
 	public void Report(string text, bool isError = false) {
-		Append(text, isError ? LineKind.Error : LineKind.Notice);
+		Append(text, isError ? CommandLineKind.Error : CommandLineKind.Notice);
 	}
 
 	// Stops this window's Shell (if still running) and starts a fresh one
-	// in the same folder and layer.
+	// in the same folder and layer. The fresh one is rebuilt ("dotnet run")
+	// and gets the Windows environment variables as they are now.
 	public async Task RestartAsync() {
-		restoreFolder = Session.State?.Folder is { Length: > 0 } folder ? folder : restoreFolder;
-		restoreLayer = Session.State?.Layer ?? restoreLayer;
-
-		workbench.CloseViewsOf(this);
-
-		var old = Session;
-		Session = CreateSession();
-		status = "Restarting the Shell…";
-		UpdateHeader();
-
-		await old.DisposeAsync();
-		Append("— restarted —", LineKind.Notice);
+		await StopForRestartAsync();
 		Start();
 	}
 
-	public PanelState Capture() {
-		var state = Session.State;
+	// The first half of a restart: remember where it was, stop the Shell.
+	// Restart all Shells stops every one of them before any starts - they
+	// share one build output, which can't be rebuilt while one still runs.
+	public async Task StopForRestartAsync() {
+		restoreFolder = Session.State?.Folder is { Length: > 0 } folder ? folder : restoreFolder;
+		restoreLayer = Session.State?.Layer ?? restoreLayer;
 
-		return new PanelState {
-			ContentId = ContentId,
-			Kind = PanelKinds.Command,
-			Title = Title,
-			Folder = state?.Folder is { Length: > 0 } folder ? folder : restoreFolder,
-			Layer = state is not null ? state.Layer : restoreLayer,
-			History = history.TakeLast(workbench.Settings.HistorySize).ToList()
-		};
+		// Its service views stay open: they wait, and reopen on the new Shell
+		// (ServiceViewPanel follows StateChanged).
+		var old = Session;
+		Session = CreateSession();
+		status = "Restarting the Shell…";
+		SetLoading(status);
+		StateUpdated();
+
+		await old.DisposeAsync();
+		Append("— restarted —", CommandLineKind.Notice);
+	}
+
+	// Saved as: where its session was, and what was typed.
+	public string SavedKind => PanelKinds.Command;
+
+	public void SaveTo(PanelState saved) {
+		var state = Session.State;
+		saved.Folder = state?.Folder is { Length: > 0 } folder ? folder : restoreFolder;
+		saved.Layer = state is not null ? state.Layer : restoreLayer;
+		saved.History = history.TakeLast(workbench.Settings.HistorySize).ToList();
 	}
 
 	public void ApplySettings(GuiSettings settings, GuiTheme theme) {
-		var font = new FontFamily(workbench.Fonts.MonoFamily);
-
 		RequestedTheme = theme.ElementTheme;
 		Background = theme.Background;
-		headerBar.Background = theme.Surface;
-		inputBar.Background = theme.Surface;
-		header.Foreground = theme.Muted;
-		prompt.Foreground = theme.Accent;
+		layer.ApplyTheme(theme);
+		outputPane.ApplyTheme();
 
-		output.Background = theme.Background;
-		output.FontFamily = font;
-		output.FontSize = settings.FontSize;
-		prompt.FontFamily = font;
-		prompt.FontSize = settings.FontSize;
-		input.FontFamily = font;
-		input.FontSize = settings.FontSize;
-
-		// Recolour existing output for the new theme.
-		lines.Clear();
-
-		foreach (var (text, kind) in lineKinds) {
-			lines.Add(MakeLine(text, kind));
-		}
+		// The view recolours itself (IPanelHost.ThemeChanged).
+		view.ApplySettings(settings, theme);
 
 		// The Shell lays service views out with these.
 		Session.SendInitAsync(workbench.Metrics, settings.Theme).Forget("Updating the Shell's theme");
@@ -257,7 +310,97 @@ internal sealed class CommandPanel : UserControl, IPanel {
 
 	public async ValueTask DisposeAsync() {
 		disposed = true;
+		SetLoading(null);
+		await view.DisposeAsync();
+		layer.Detach();
 		await Session.DisposeAsync();
+	}
+
+	// --- ICommandSession: what the view reads and drives ----------------------
+
+	public IReadOnlyList<CommandLine> Lines => lines;
+
+	public event Action<IReadOnlyList<CommandLine>, int>? LinesAdded;
+
+	public event Action? LinesCleared;
+
+	public event Action? StateChanged;
+
+	public void ClearLines() {
+		lines.Clear();
+		pendingLines.Clear();
+		LinesCleared?.Invoke();
+	}
+
+	public string Header {
+		get {
+			var state = Session.State;
+			var folder = state?.Folder is { Length: > 0 } current ? current : restoreFolder ?? launchFolder;
+			var parts = new List<string> { folder };
+
+			if (state?.Layer is { } layer) {
+				parts.Add($"{layer} layer (/exit to leave)");
+			}
+
+			if (status.Length > 0) {
+				parts.Add(status);
+			}
+
+			return string.Join("   ·   ", parts);
+		}
+	}
+
+	public string Prompt => $"{Session.State?.Prompt ?? ""}>";
+
+	public bool IsReady => Session.IsReady;
+
+	public bool CanRestart => !(Session.IsRunning && Session.IsReady && status.Length == 0);
+
+	public double OutputFontSize => workbench.Settings.FontSize;
+
+	public string Draft { get; set; } = "";
+
+	public IReadOnlyList<string> History => history;
+
+	// Typed and Enter: remembered (a typed --api-key value as "(hidden)":
+	// history is saved to disk), then run.
+	public void Submit(string text) {
+		text = text.Trim();
+
+		if (text.Length == 0) {
+			return;
+		}
+
+		var remembered = SecretFlags.Redact(text);
+
+		if (history.Count == 0 || history[^1] != remembered) {
+			history.Add(remembered);
+
+			if (history.Count > workbench.Settings.HistorySize) {
+				history.RemoveRange(0, history.Count - workbench.Settings.HistorySize);
+			}
+		}
+
+		RunAsync(text).Forget("Running a command");
+	}
+
+	public Task<IReadOnlyList<string>> CompleteAsync(string typed) {
+		return Session.CompleteAsync(typed);
+	}
+
+	public void Restart() {
+		RestartAsync().Forget("Restarting the Shell");
+	}
+
+	public IReadOnlyList<CommandViewInfo> Views =>
+		Session.IsReady
+			? (Session.State?.Views ?? []).Select(view => new CommandViewInfo(view.Id, view.Title, view.Description)).ToList()
+			: [];
+
+	public void OpenView(string id) {
+		if (Session.State?.Views?.FirstOrDefault(view => view.Id == id) is { } found) {
+			workbench.OpenServiceView(this, found.Id, found.Title);
+		}
 	}
 
 	// --- session ---------------------------------------------------------
@@ -268,7 +411,7 @@ internal sealed class CommandPanel : UserControl, IPanel {
 		// Handlers ignore a session that's been replaced by a restart.
 		session.Output += (text, isError) => {
 			if (session == Session) {
-				Append(text, isError ? LineKind.Error : LineKind.Output);
+				Append(text, isError ? CommandLineKind.Error : CommandLineKind.Output);
 			}
 		};
 
@@ -278,7 +421,7 @@ internal sealed class CommandPanel : UserControl, IPanel {
 			}
 
 			if (!string.IsNullOrEmpty(text)) {
-				Append(text, isError ? LineKind.Error : LineKind.Notice);
+				Append(text, isError ? CommandLineKind.Error : CommandLineKind.Notice);
 			}
 
 			status = stage switch {
@@ -289,18 +432,42 @@ internal sealed class CommandPanel : UserControl, IPanel {
 				_ => status
 			};
 
-			UpdateHeader();
+			// The loading bar: Core building or loading, until it's ready or failed.
+			switch (stage) {
+				case HostStages.Building:
+					SetLoading(text is { Length: > 0 } && text.StartsWith("Waiting", StringComparison.Ordinal) ? text : "Rebuilding Core…");
+					break;
+				case HostStages.Loading:
+					SetLoading("Loading Core…");
+					break;
+				case HostStages.Failed:
+					// The lines above say why (and the header: "Core failed - see above").
+					coreFailed = true;
+					SetLoading(null);
+					break;
+				case HostStages.Ready:
+					// After a failed build the old Core is still running: say so.
+					if (coreFailed) {
+						Append("Core didn't rebuild - the old one's still running.", CommandLineKind.Notice);
+					}
+
+					coreFailed = false;
+					SetLoading(null);
+					break;
+			}
+
+			StateUpdated();
 		};
 
 		session.Echo += text => {
 			if (session == Session) {
-				Append($"{session.State?.Prompt ?? ""}> {text}", LineKind.Echo);
+				Append(EchoOf(text), CommandLineKind.Echo);
 			}
 		};
 
 		session.StateChanged += _ => {
 			if (session == Session) {
-				UpdateHeader();
+				StateUpdated();
 			}
 		};
 
@@ -309,24 +476,42 @@ internal sealed class CommandPanel : UserControl, IPanel {
 				return;
 			}
 
-			Append($"The Shell exited{(code is { } exitCode ? $" (code {exitCode})" : "")}. Use Restart to start a new one.", LineKind.Error);
+			Append($"The Shell exited{(code is { } exitCode ? $" (code {exitCode})" : "")}. Use Restart to start a new one.", CommandLineKind.Error);
 			status = "Shell stopped";
-			workbench.CloseViewsOf(this);
-			UpdateHeader();
+			SetLoading(null);
+			StateUpdated();
 		};
 
 		return session;
 	}
 
+	// The window's loading bar (Gate): a message while the Shell starts or Core builds or loads,
+	// null when it's over. One load, its message changing.
+	private void SetLoading(string? message) {
+		if (message is null) {
+			coreLoad?.Dispose();
+			coreLoad = null;
+			return;
+		}
+
+		if (coreLoad is null || coreLoad.Ended) {
+			coreLoad = Gate.Begin(message);
+		} else {
+			coreLoad.Report(message);
+		}
+	}
+
 	private async Task StartAsync() {
 		var session = Session;
 		status = "Starting the Shell…";
-		UpdateHeader();
+		SetLoading(status);
+		StateUpdated();
 
 		if (workbench.Settings.EffectiveShellPath is not { } shellPath) {
-			Append("No Shell is configured. Set its path in Settings.", LineKind.Error);
+			Append("No Shell is configured. Set its path in Settings.", CommandLineKind.Error);
 			status = "No Shell configured";
-			UpdateHeader();
+			SetLoading(null);
+			StateUpdated();
 			return;
 		}
 
@@ -334,16 +519,28 @@ internal sealed class CommandPanel : UserControl, IPanel {
 			await session.StartAsync(shellPath, launchFolder, workbench.Metrics, workbench.Settings.Theme);
 		}
 		catch (Exception exception) {
-			Append(exception.Message, LineKind.Error);
+			Append(exception.Message, CommandLineKind.Error);
 			status = "Shell didn't start";
-			UpdateHeader();
+
+			if (session == Session) {
+				SetLoading(null);
+			}
+
+			StateUpdated();
 			return;
 		}
 
 		if (session != Session || !session.IsReady) {
-			UpdateHeader();
+			// A newer Shell has taken over (it keeps the bar); otherwise this one is over, ready or not.
+			if (session == Session) {
+				SetLoading(null);
+			}
+
+			StateUpdated();
 			return;
 		}
+
+		SetLoading(null);
 
 		// Put the session back where it was (or where it was sent).
 		if (restoreFolder is { } folder && await Task.Run(() => Directory.Exists(folder))) {
@@ -354,131 +551,36 @@ internal sealed class CommandPanel : UserControl, IPanel {
 			await RunAsync($"/{restoreLayer}", echo: false);
 		}
 
-		UpdateHeader();
+		StateUpdated();
 	}
 
-	// --- layout ----------------------------------------------------------
-
-	private void BuildLayout() {
-		header.Margin = new Thickness(10, 6, 10, 6);
-		header.VerticalAlignment = VerticalAlignment.Center;
-		header.TextTrimming = TextTrimming.CharacterEllipsis;
-
-		restartButton.Content = "Restart";
-		restartButton.Margin = new Thickness(4, 3, 0, 3);
-		ToolTipService.SetToolTip(restartButton, "Stop this window's Shell and start a new one");
-		restartButton.Click += (_, _) => RestartAsync().Forget("Restarting the Shell");
-
-		viewsButton.Content = "Views ▾";
-		viewsButton.Margin = new Thickness(4, 3, 6, 3);
-		ToolTipService.SetToolTip(viewsButton, "Open one of this Shell's service views");
-		viewsButton.Click += (_, _) => ShowViewsMenu();
-
-		headerBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-		headerBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-		headerBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-		Grid.SetColumn(restartButton, 1);
-		Grid.SetColumn(viewsButton, 2);
-		headerBar.Children.Add(header);
-		headerBar.Children.Add(restartButton);
-		headerBar.Children.Add(viewsButton);
-
-		output.ItemsSource = lines;
-		output.ItemTemplate = (DataTemplate)XamlReader.Load(LineTemplate);
-		output.ItemContainerStyle = (Style)XamlReader.Load(LineStyle);
-		output.SelectionMode = ListViewSelectionMode.None;
-		output.IsItemClickEnabled = false;
-		output.ContextFlyout = BuildOutputMenu();
-
-		prompt.Margin = new Thickness(10, 0, 4, 0);
-		prompt.VerticalAlignment = VerticalAlignment.Center;
-
-		input.BorderThickness = new Thickness(0);
-		input.Background = workbench.Theme.Transparent;
-		input.PlaceholderText = "Type a command (Tab completes, ↑/↓ history)";
-		input.PreviewKeyDown += OnInputKeyDown;
-		input.TextChanged += (_, _) => {
-			if (!applyingCompletion) {
-				completionIndex = -1;
-			}
-		};
-
-		inputBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-		inputBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-		Grid.SetColumn(input, 1);
-		inputBar.Children.Add(prompt);
-		inputBar.Children.Add(input);
-
-		var root = new Grid();
-		root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-		root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-		root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-		Grid.SetRow(output, 1);
-		Grid.SetRow(inputBar, 2);
-		root.Children.Add(headerBar);
-		root.Children.Add(output);
-		root.Children.Add(inputBar);
-		Content = root;
-
-		// A folder dropped anywhere on the window becomes a /cd.
-		AllowDrop = true;
-		DragOver += OnDragOver;
-		Drop += OnDrop;
-	}
-
-	private MenuFlyout BuildOutputMenu() {
-		var menu = new MenuFlyout();
-
-		var copy = new MenuFlyoutItem { Text = "Copy all output" };
-		copy.Click += (_, _) => {
-			var package = new DataPackage();
-			package.SetText(string.Join(Environment.NewLine, lineKinds.Select(line => line.Text)));
-			Clipboard.SetContent(package);
-		};
-
-		var clear = new MenuFlyoutItem { Text = "Clear" };
-		clear.Click += (_, _) => {
-			lines.Clear();
-			lineKinds.Clear();
-		};
-
-		menu.Items.Add(copy);
-		menu.Items.Add(clear);
-		return menu;
-	}
-
-	private void UpdateHeader() {
-		var state = Session.State;
-		var folder = state?.Folder is { Length: > 0 } current ? current : restoreFolder ?? launchFolder;
-
-		var parts = new List<string> { folder };
-
-		if (state?.Layer is { } layer) {
-			parts.Add($"{layer} layer (/exit to leave)");
-		}
-
-		if (status.Length > 0) {
-			parts.Add(status);
-		}
-
-		header.Text = string.Join("   ·   ", parts);
-		prompt.Text = $"{state?.Prompt ?? ""}>";
-		restartButton.Visibility = Session.IsRunning && Session.IsReady && status.Length == 0
-			? Visibility.Collapsed
-			: Visibility.Visible;
-
+	// The header, prompt or title may have changed.
+	private void StateUpdated() {
 		workbench.PanelTitleChanged(this);
+
+		try {
+			StateChanged?.Invoke();
+		}
+		catch (Exception exception) when (exception is not OutOfMemoryException) {
+			view.Report($"{exception.GetType().Name}: {exception.Message}", isError: true);
+		}
 	}
 
-	// Lines arrive one event at a time; they're added in batches at low
+	// --- output ----------------------------------------------------------
+
+	// Lines arrive one event at a time; they're passed on in batches at low
 	// priority, so input and rendering always get a turn.
-	private void Append(string text, LineKind kind) {
-		pendingLines.Add((text, kind));
+	private CommandLine Append(string text, CommandLineKind kind) {
+		// Made now: CommandLine.At is when it arrived.
+		var line = new CommandLine(text, kind);
+		pendingLines.Add(line);
 
 		if (!flushScheduled) {
 			flushScheduled = true;
 			UiThread.Post(FlushLines, DispatcherQueuePriority.Low);
 		}
+
+		return line;
 	}
 
 	private void FlushLines() {
@@ -491,178 +593,33 @@ internal sealed class CommandPanel : UserControl, IPanel {
 		var limit = workbench.Settings.MaxOutputLines;
 
 		// Lines that would be trimmed straight away aren't worth adding.
-		foreach (var (text, kind) in pendingLines.Skip(Math.Max(0, pendingLines.Count - limit))) {
-			lineKinds.Add((text, kind));
-			lines.Add(MakeLine(text, kind));
-		}
-
+		var batch = pendingLines.Skip(Math.Max(0, pendingLines.Count - limit)).ToList();
 		pendingLines.Clear();
+		lines.AddRange(batch);
 
-		var excess = lines.Count - limit;
+		var trimmed = Math.Max(0, lines.Count - limit);
 
-		if (excess > 0) {
-			lineKinds.RemoveRange(0, excess);
-
-			for (var index = 0; index < excess; index++) {
-				lines.RemoveAt(0);
-			}
+		if (trimmed > 0) {
+			lines.RemoveRange(0, trimmed);
 		}
 
-		ScrollToEnd();
-	}
-
-	private void ScrollToEnd() {
-		if (lines.Count > 0) {
-			output.ScrollIntoView(lines[^1]);
+		try {
+			LinesAdded?.Invoke(batch, trimmed);
+		}
+		catch (Exception exception) when (exception is not OutOfMemoryException) {
+			view.Report($"{exception.GetType().Name}: {exception.Message}", isError: true);
 		}
 	}
 
-	private OutputLine MakeLine(string text, LineKind kind) {
-		var theme = workbench.Theme;
+	// --- drag-and-drop ----------------------------------------------------
 
-		var brush = kind switch {
-			LineKind.Error => theme.Danger,
-			LineKind.Echo => theme.Accent,
-			LineKind.Notice => theme.Muted,
-			_ => theme.Text
-		};
-
-		return new OutputLine(text, brush, kind == LineKind.Echo ? FontWeights.SemiBold : FontWeights.Normal);
-	}
-
-	// --- input -----------------------------------------------------------
-
-	private void OnInputKeyDown(object sender, KeyRoutedEventArgs e) {
-		switch (e.Key) {
-			case VirtualKey.Enter:
-				Submit();
-				e.Handled = true;
-				break;
-
-			case VirtualKey.Up:
-				if (historyIndex > 0) {
-					historyIndex--;
-					SetInput(history[historyIndex]);
-				}
-
-				e.Handled = true;
-				break;
-
-			case VirtualKey.Down:
-				if (historyIndex < history.Count - 1) {
-					historyIndex++;
-					SetInput(history[historyIndex]);
-				} else {
-					historyIndex = history.Count;
-					SetInput("");
-				}
-
-				e.Handled = true;
-				break;
-
-			case VirtualKey.Tab:
-				CompleteAsync(backwards: shiftDown).Forget("Completing");
-				e.Handled = true;
-				break;
-
-			case VirtualKey.Escape:
-				SetInput("");
-				e.Handled = true;
-				break;
-		}
-	}
-
-	private bool shiftDown;
-
-	protected override void OnKeyDown(KeyRoutedEventArgs e) {
-		if (e.Key == VirtualKey.Shift) {
-			shiftDown = true;
-		}
-
-		base.OnKeyDown(e);
-	}
-
-	protected override void OnKeyUp(KeyRoutedEventArgs e) {
-		if (e.Key == VirtualKey.Shift) {
-			shiftDown = false;
-		}
-
-		base.OnKeyUp(e);
-	}
-
-	private void Submit() {
-		var text = input.Text.Trim();
-
-		if (text.Length == 0) {
+	private void OnDragOver(object sender, DragEventArgs e) {
+		// Loading: no input - a drop isn't taken either.
+		if (Gate.IsBlocked) {
+			e.AcceptedOperation = DataPackageOperation.None;
 			return;
 		}
 
-		if (history.Count == 0 || history[^1] != text) {
-			history.Add(text);
-
-			if (history.Count > workbench.Settings.HistorySize) {
-				history.RemoveRange(0, history.Count - workbench.Settings.HistorySize);
-			}
-		}
-
-		historyIndex = history.Count;
-		SetInput("");
-		RunAsync(text).Forget("Running a command");
-	}
-
-	// Tab cycles through the Shell's completions (Shift+Tab backwards);
-	// typing anything else starts over. The first Tab asks the Shell
-	// asynchronously, and the answer is dropped if you've typed since.
-	private async Task CompleteAsync(bool backwards) {
-		if (completionIndex < 0) {
-			var typed = input.Text;
-			var request = ++completionRequest;
-			var items = await Session.CompleteAsync(typed);
-
-			if (request != completionRequest || input.Text != typed || items.Count == 0) {
-				return;
-			}
-
-			completions = items;
-			completionIndex = backwards ? items.Count - 1 : 0;
-		} else {
-			completionIndex = (completionIndex + (backwards ? -1 : 1) + completions.Count) % completions.Count;
-		}
-
-		applyingCompletion = true;
-		SetInput(completions[completionIndex]);
-		applyingCompletion = false;
-	}
-
-	private void SetInput(string text) {
-		input.Text = text;
-		input.SelectionStart = text.Length;
-	}
-
-	// --- views and drag-and-drop ----------------------------------------
-
-	private void ShowViewsMenu() {
-		var menu = new MenuFlyout();
-		var views = Session.IsReady ? Session.State?.Views ?? [] : [];
-
-		if (views.Count == 0) {
-			menu.Items.Add(new MenuFlyoutItem {
-				Text = Session.IsReady ? "No service views" : "Waiting for the Shell…",
-				IsEnabled = false
-			});
-		}
-
-		foreach (var view in views) {
-			var item = new MenuFlyoutItem { Text = view.Title };
-			ToolTipService.SetToolTip(item, view.Description);
-			item.Click += (_, _) => workbench.OpenServiceView(this, view.Id, view.Title);
-			menu.Items.Add(item);
-		}
-
-		menu.ShowAt(viewsButton);
-	}
-
-	private void OnDragOver(object sender, DragEventArgs e) {
 		if (e.DataView.Contains(StandardDataFormats.Text) || e.DataView.Contains(StandardDataFormats.StorageItems)) {
 			e.AcceptedOperation = DataPackageOperation.Copy;
 			e.Handled = true;
@@ -670,6 +627,10 @@ internal sealed class CommandPanel : UserControl, IPanel {
 	}
 
 	private async void OnDrop(object sender, DragEventArgs e) {
+		if (Gate.IsBlocked) {
+			return;
+		}
+
 		var deferral = e.GetDeferral();
 		string? path = null;
 
@@ -682,7 +643,7 @@ internal sealed class CommandPanel : UserControl, IPanel {
 			}
 		}
 		catch (Exception exception) {
-			Append($"Error: couldn't read the dropped item ({exception.Message})", LineKind.Error);
+			Append($"Error: couldn't read the dropped item ({exception.Message})", CommandLineKind.Error);
 		}
 		finally {
 			deferral.Complete();
@@ -705,7 +666,7 @@ internal sealed class CommandPanel : UserControl, IPanel {
 			}
 		}
 		catch (Exception exception) {
-			Append($"Error: {exception.Message}", LineKind.Error);
+			Append($"Error: {exception.Message}", CommandLineKind.Error);
 		}
 	}
 }

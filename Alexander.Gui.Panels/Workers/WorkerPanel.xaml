@@ -1,0 +1,84 @@
+<!--
+  Worker - visuals: the selected .wrk's commands, and the output of
+  running them. Saved changes show at once in the running GUI. Each
+  command is CommandEntry.xaml, each part of one CommandBlock.xaml.
+  The run's output is every panel's output pane (the output button in the tab bar; the GUI draws it),
+  not part of these visuals.
+  The logic (WorkerPanel.cs) finds parts by x:Name: WorkerName, WorkerPath,
+  Run, AddCommand, Commands, EmptyText,
+  and the optional AddCommandEnd (+ after the last command) and CommandsScroll,
+  and the optional Enabled (the eye: on/off), StopCommand (shown while running)
+  and Activity (spinner and what's running, shown while running), ExitRun
+  (stop here and remember the place), RunFromTop (shown while paused),
+  UnsafeMode (the Permissions button: a drop-down of what its AI steps may
+  do to existing files) and
+  Header (coloured by the worker's state, theme.json "workers").
+-->
+<Grid x:Name="Root" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      Padding="4" RowSpacing="3">
+  <Grid.RowDefinitions>
+    <RowDefinition Height="Auto" />
+    <RowDefinition Height="*" />
+  </Grid.RowDefinitions>
+
+  <!-- Menu bar: eye (on/off), name, Stop command and Exit (while running),
+       ↺ (while paused), Run (Resume while paused, Stop all while running),
+       + (a new command at the end). The strip's colour is the state. -->
+  <Border x:Name="Header" CornerRadius="4" Padding="4,2,2,2">
+    <StackPanel Spacing="2">
+      <!-- The buttons on the right share one StackPanel: a hidden one (Stop
+           command, Exit, ↺ while not needed) takes no room or gap - in a
+           Grid, every column keeps its spacing even when it's empty. -->
+      <Grid ColumnSpacing="4">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto" />
+          <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+        <Button x:Name="Enabled" FontFamily="Segoe MDL2 Assets" Content="&#xE7B3;" Height="30" MinHeight="0" Padding="8,0" MinWidth="0" VerticalAlignment="Top"
+                ToolTipService.ToolTip="On. Click to turn it off" />
+        <!-- A text area (Templates/TextArea.xaml): Enter for a new line, scrolls
+             rather than wraps. The file name is the name's lines joined. -->
+        <TextBox x:Name="WorkerName" Grid.Column="1" MinHeight="30" PlaceholderText="Worker name (renames the file)"
+                 VerticalAlignment="Top" />
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Top">
+          <Button x:Name="StopCommand" Content="■ Stop command" Height="30" MinHeight="0" Padding="8,0" Visibility="Collapsed"
+                  ToolTipService.ToolTip="Stop the command running now; the worker carries on with the next" />
+          <Button x:Name="ExitRun" Content="⏸ Exit" Height="30" MinHeight="0" Padding="8,0" Visibility="Collapsed"
+                  ToolTipService.ToolTip="Stop here and remember the place: Resume carries on from this command" />
+          <Button x:Name="RunFromTop" Content="↺" Height="30" MinHeight="0" Padding="8,0" MinWidth="30" Visibility="Collapsed"
+                  ToolTipService.ToolTip="Forget the paused place and run from the first command" />
+          <!-- The worker's version (all its steps and sub-workers together):
+               pick one, start a New one, or Fork the current one. -->
+          <Button x:Name="WorkerVersion" Content="v1 ▾" Height="30" MinHeight="0" Padding="8,0"
+                  ToolTipService.ToolTip="This worker's version - every step and sub-worker together. Click for its versions" />
+          <Button x:Name="NewWorkerVersion" Content="New" Height="30" MinHeight="0" Padding="8,0"
+                  ToolTipService.ToolTip="A new version: every AI step starts a new conversation and every output is put away (kept in the other versions); its sub-workers get a new version too" />
+          <Button x:Name="ForkWorkerVersion" Content="Fork" Height="30" MinHeight="0" Padding="8,0"
+                  ToolTipService.ToolTip="A new version that starts as a copy of this one - every step's conversation and output, and each sub-worker forked too" />
+          <Button x:Name="UnsafeMode" Content="Permissions" Height="30" MinHeight="0" Padding="8,0"
+                  ToolTipService.ToolTip="What this worker's AI steps may do to existing files. Click to set each one" />
+          <Button x:Name="Run" Content="Run" Height="30" MinHeight="0" Padding="12,0" ToolTipService.ToolTip="Run every command, in order" />
+          <Button x:Name="AddCommand" Content="+" Height="30" MinHeight="0" Padding="8,0" MinWidth="30"
+                  ToolTipService.ToolTip="Add a command" />
+        </StackPanel>
+      </Grid>
+      <TextBlock x:Name="WorkerPath" FontSize="11" Opacity="0.7" TextTrimming="CharacterEllipsis" />
+      <TextBlock x:Name="Activity" FontSize="12" Visibility="Collapsed" TextTrimming="CharacterEllipsis" />
+    </StackPanel>
+  </Border>
+
+  <!-- The commands, in the order they run; + after the last adds one there
+       (the same as + at the top, which stays). -->
+  <ScrollViewer x:Name="CommandsScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <StackPanel Spacing="3">
+      <StackPanel x:Name="Commands" Spacing="3" />
+      <Button x:Name="AddCommandEnd" Content="+" Height="30" MinWidth="30" Padding="6,0" MinHeight="0" HorizontalAlignment="Left"
+              Margin="0,0,0,2" Visibility="Collapsed" ToolTipService.ToolTip="Add a command at the end" />
+    </StackPanel>
+  </ScrollViewer>
+
+  <TextBlock x:Name="EmptyText" Grid.Row="1" Opacity="0.6" TextWrapping="Wrap"
+             Text="Pick a worker in the Workers window, or make one there with +." />
+</Grid>

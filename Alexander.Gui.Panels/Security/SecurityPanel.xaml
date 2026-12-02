@@ -1,0 +1,165 @@
+<!--
+  Security - visuals. Saved changes show at once in the running GUI.
+  The logic (SecurityPanel.cs) finds parts by x:Name: Interfaces, StartCapture,
+  StopCapture, CaptureStatus; Monitor, MonitorSeconds, ScanWhenSleeping, MonitorStatus; AddListFile, PasteList, RemoveList, OpenFolder,
+  Lists, ListsNote; Countries, AddCountry, CountryNote; ListSets, SaveSet, LoadSet, DeleteSet, SetsNote;
+  PacketCount, CapturePackets, LastPackets, PacketStatus, PacketResults; Scan, ScanStatus, Results;
+  (Everything reports to the Output too: every panel's output pane, drawn by the GUI.)
+  Sub tabs: TabNetwork, TabOs, TabCredentials with NetworkPage, OsPage, CredentialsPage. OS tab: OpenDefender, OpenThreats,
+  QuickScan, DefenderStatus; LoginDays, ShowLogins, LoginSystem, LoginStatus, LoginResults; ScanApps, AskAiApps, AppsStatus,
+  AppsResults, AiStatus, AiResults.
+-->
+<ScrollViewer xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+  <StackPanel Padding="10,8" Spacing="12">
+
+    <!-- Sub tabs: Network (capture / monitor / lists / scan), OS (Defender, logins, running programs), Credentials. -->
+    <!-- Drawn like the dock's tabs (the logic gives them the theme's colours): the open one has the panel colour and an accent underline. -->
+    <StackPanel Orientation="Horizontal" Spacing="0">
+      <Border x:Name="TabNetwork" Padding="12,5" BorderThickness="0,0,0,2"><TextBlock Text="Network" /></Border>
+      <Border x:Name="TabOs" Padding="12,5" BorderThickness="0,0,0,2"><TextBlock Text="OS" /></Border>
+      <Border x:Name="TabCredentials" Padding="12,5" BorderThickness="0,0,0,2"><TextBlock Text="Credentials" /></Border>
+    </StackPanel>
+
+    <StackPanel x:Name="NetworkPage" Spacing="12">
+
+    <!-- Capture this PC's traffic to files (Wireshark's dumpcap, a new file every 50 MB / 10 minutes). -->
+    <StackPanel Spacing="4">
+      <TextBlock Text="Capture" FontWeight="SemiBold" />
+      <ComboBox x:Name="Interfaces" HorizontalAlignment="Stretch" ToolTipService.ToolTip="The network interface to record" />
+      <StackPanel Orientation="Horizontal" Spacing="6">
+        <Button x:Name="StartCapture" Content="Start capture" Height="30" MinHeight="0" Padding="12,0" />
+        <Button x:Name="StopCapture" Content="Stop" Height="30" MinHeight="0" Padding="12,0" />
+      </StackPanel>
+      <TextBlock x:Name="CaptureStatus" FontSize="11" Opacity="0.7" TextWrapping="Wrap" />
+    </StackPanel>
+
+    <!-- Monitor: keeps the capture running and scans what's new on a timer; a new match raises an alert. -->
+    <StackPanel Spacing="4">
+      <TextBlock Text="Monitor" FontWeight="SemiBold" />
+      <CheckBox x:Name="Monitor" Content="Capture and scan continuously"
+                ToolTipService.ToolTip="Keeps capturing and scans new traffic on a timer. Each new match is reported once." />
+      <StackPanel Orientation="Horizontal" Spacing="6">
+        <TextBlock Text="Scan every" VerticalAlignment="Center" />
+        <TextBox x:Name="MonitorSeconds" Text="60" Width="64" Height="30" MinHeight="0" />
+        <TextBlock Text="seconds (15 or more)" VerticalAlignment="Center" />
+      </StackPanel>
+      <CheckBox x:Name="ScanWhenSleeping" Content="Also capture and scan while Alexander is in sleep mode" IsChecked="True"
+                ToolTipService.ToolTip="Sleep mode starts by itself after an hour without input in Alexander (or with the moon button). The monitor runs while it's on and stops when you're back." />
+      <TextBlock x:Name="MonitorStatus" FontSize="11" Opacity="0.7" TextWrapping="Wrap" />
+    </StackPanel>
+
+    <!-- Threat lists: IP addresses or CIDR ranges, one per line (a country's ranges are a list too). -->
+    <StackPanel Spacing="4">
+      <TextBlock Text="Lists" FontWeight="SemiBold" />
+      <StackPanel Orientation="Horizontal" Spacing="6">
+        <Button x:Name="AddListFile" Content="Add list file…" Height="28" MinHeight="0" Padding="10,0"
+                ToolTipService.ToolTip="Copy a text file (one IP or CIDR range per line) into the lists" />
+        <Button x:Name="PasteList" Content="Paste list…" Height="28" MinHeight="0" Padding="10,0" />
+        <Button x:Name="RemoveList" Content="Remove" Height="28" MinHeight="0" Padding="10,0" />
+        <Button x:Name="OpenFolder" Content="Open folder" Height="28" MinHeight="0" Padding="10,0" />
+      </StackPanel>
+      <ListView x:Name="Lists" SelectionMode="Single" MinHeight="60" MaxHeight="150" />
+      <TextBlock x:Name="ListsNote" FontSize="11" Opacity="0.7" TextWrapping="Wrap" />
+    </StackPanel>
+
+    <!-- Block a whole country: its ranges become a list (country-xx.txt), matched by the scan like any other. -->
+    <StackPanel Spacing="4">
+      <TextBlock Text="Country blocking" FontWeight="SemiBold" />
+      <ComboBox x:Name="Countries" HorizontalAlignment="Stretch" PlaceholderText="Pick a country" />
+      <Button x:Name="AddCountry" Content="Add country list" Height="28" MinHeight="0" Padding="10,0"
+              ToolTipService.ToolTip="Downloads that country's IP ranges (a small text file from ipdeny.com) into the lists" />
+      <TextBlock x:Name="CountryNote" FontSize="11" Opacity="0.7" TextWrapping="Wrap" />
+    </StackPanel>
+
+    <!-- Saved sets of lists: keep the current lists under a name, bring them back later. -->
+    <StackPanel Spacing="4">
+      <TextBlock Text="Saved list sets" FontWeight="SemiBold" />
+      <ComboBox x:Name="ListSets" HorizontalAlignment="Stretch" PlaceholderText="No saved sets" />
+      <StackPanel Orientation="Horizontal" Spacing="6">
+        <Button x:Name="SaveSet" Content="Save lists as…" Height="28" MinHeight="0" Padding="10,0" />
+        <Button x:Name="LoadSet" Content="Load" Height="28" MinHeight="0" Padding="10,0" />
+        <Button x:Name="DeleteSet" Content="Delete set" Height="28" MinHeight="0" Padding="10,0" />
+      </StackPanel>
+      <TextBlock x:Name="SetsNote" FontSize="11" Opacity="0.7" TextWrapping="Wrap" />
+    </StackPanel>
+
+    <!-- Packets: a short live capture, or the last packets already in the capture files. -->
+    <StackPanel Spacing="4">
+      <TextBlock Text="Packets" FontWeight="SemiBold" />
+      <StackPanel Orientation="Horizontal" Spacing="6">
+        <TextBox x:Name="PacketCount" Text="50" Width="70" Height="30" MinHeight="0" ToolTipService.ToolTip="How many packets (1 - 2000)" />
+        <Button x:Name="CapturePackets" Content="Capture packets" Height="30" MinHeight="0" Padding="12,0"
+                ToolTipService.ToolTip="Captures that many packets live (up to 15 seconds) and shows them" />
+        <Button x:Name="LastPackets" Content="Show last from files" Height="30" MinHeight="0" Padding="12,0"
+                ToolTipService.ToolTip="Shows the last packets already saved in the capture files" />
+      </StackPanel>
+      <TextBlock x:Name="PacketStatus" FontSize="11" Opacity="0.7" TextWrapping="Wrap" />
+      <TextBox x:Name="PacketResults" IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap" FontFamily="Consolas" FontSize="12"
+               MinHeight="140" MaxHeight="360" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto" />
+    </StackPanel>
+
+    <!-- Scan every captured file for addresses on the lists. -->
+    <StackPanel Spacing="4">
+      <TextBlock Text="Scan" FontWeight="SemiBold" />
+      <Button x:Name="Scan" Content="Scan captures" Height="30" MinHeight="0" Padding="12,0" HorizontalAlignment="Left" />
+      <TextBlock x:Name="ScanStatus" FontSize="11" Opacity="0.7" TextWrapping="Wrap" />
+      <TextBox x:Name="Results" IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap" FontFamily="Consolas" FontSize="12"
+               MinHeight="140" MaxHeight="360" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto" />
+    </StackPanel>
+
+    </StackPanel>
+
+    <!-- OS: Windows Security shortcuts, who logged in, and what's running. -->
+    <StackPanel x:Name="OsPage" Spacing="12" Visibility="Collapsed">
+
+      <StackPanel Spacing="4">
+        <TextBlock Text="Windows Security" FontWeight="SemiBold" />
+        <StackPanel Orientation="Horizontal" Spacing="6">
+          <Button x:Name="OpenDefender" Content="Open Windows Security" Height="28" MinHeight="0" Padding="10,0" />
+          <Button x:Name="OpenThreats" Content="Virus &amp; threat protection" Height="28" MinHeight="0" Padding="10,0" />
+          <Button x:Name="QuickScan" Content="Quick scan" Height="28" MinHeight="0" Padding="10,0"
+                  ToolTipService.ToolTip="Starts a Microsoft Defender quick scan (MpCmdRun) and reports how it ended" />
+        </StackPanel>
+        <TextBlock x:Name="DefenderStatus" FontSize="11" Opacity="0.7" TextWrapping="Wrap" />
+      </StackPanel>
+
+      <StackPanel Spacing="4">
+        <TextBlock Text="Logins" FontWeight="SemiBold" />
+        <StackPanel Orientation="Horizontal" Spacing="6">
+          <TextBlock Text="Last" VerticalAlignment="Center" />
+          <TextBox x:Name="LoginDays" Text="7" Width="56" Height="30" MinHeight="0" />
+          <TextBlock Text="days" VerticalAlignment="Center" />
+          <Button x:Name="ShowLogins" Content="Show logins" Height="30" MinHeight="0" Padding="12,0" />
+        </StackPanel>
+        <CheckBox x:Name="LoginSystem" Content="Include system and service logins"
+                  ToolTipService.ToolTip="Adds the machine, service and session-manager accounts (only the Security log has them)" />
+        <TextBlock x:Name="LoginStatus" FontSize="11" Opacity="0.7" TextWrapping="Wrap" />
+        <TextBox x:Name="LoginResults" IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap" FontFamily="Consolas" FontSize="12"
+                 MinHeight="140" MaxHeight="360" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto" />
+      </StackPanel>
+
+      <StackPanel Spacing="4">
+        <TextBlock Text="Running applications" FontWeight="SemiBold" />
+        <StackPanel Orientation="Horizontal" Spacing="6">
+          <Button x:Name="ScanApps" Content="Scan running applications" Height="30" MinHeight="0" Padding="12,0"
+                  ToolTipService.ToolTip="Lists every running program and service (name, publisher, signature, path). Nothing is sent anywhere." />
+          <Button x:Name="AskAiApps" Content="Ask AI about them" Height="30" MinHeight="0" Padding="12,0" IsEnabled="False"
+                  ToolTipService.ToolTip="Sends the scanned list (names, publishers, signature status, paths - no command lines) to your default AI client: one request, it costs." />
+        </StackPanel>
+        <TextBlock x:Name="AppsStatus" FontSize="11" Opacity="0.7" TextWrapping="Wrap" />
+        <TextBox x:Name="AppsResults" IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap" FontFamily="Consolas" FontSize="12"
+                 MinHeight="140" MaxHeight="360" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto" />
+        <TextBlock x:Name="AiStatus" FontSize="11" Opacity="0.7" TextWrapping="Wrap" />
+        <TextBox x:Name="AiResults" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" FontSize="12"
+                 MinHeight="100" MaxHeight="360" ScrollViewer.VerticalScrollBarVisibility="Auto" />
+      </StackPanel>
+    </StackPanel>
+
+    <!-- Credentials: nothing here yet. -->
+    <StackPanel x:Name="CredentialsPage" Spacing="4" Visibility="Collapsed">
+      <TextBlock Text="Nothing here yet." FontSize="11" Opacity="0.7" />
+    </StackPanel>
+  </StackPanel>
+</ScrollViewer>

@@ -1,0 +1,36 @@
+<Project Sdk="Uno.Sdk/6.7.30">
+
+  <!--
+    Hot-loaded panels. Each panel is a .xaml file (its visuals) plus a
+    PanelLogic class (its functionality), tied together by [Panel].
+
+    While the GUI runs:
+      * saving a .xaml reloads that panel's visuals at once;
+      * saving a .cs rebuilds this project and swaps in the new logic
+        (a collectible load context, like the Shell does for Core).
+    View > Panels > Rebuild panels does the same by hand.
+
+    The .xaml files are not compiled: the GUI reads them from this folder.
+  -->
+  <PropertyGroup>
+    <TargetFrameworks>net10.0-desktop</TargetFrameworks>
+    <OutputType>Library</OutputType>
+    <UnoSingleProject>true</UnoSingleProject>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Alexander.Gui.Panels</RootNamespace>
+    <UnoFeatures></UnoFeatures>
+
+    <!-- Keeps Uno from compiling the .xaml files as pages. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);**\*.xaml</DefaultItemExcludes>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="**\*.xaml" Exclude="bin\**;obj\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Alexander.Gui.Abstractions\Alexander.Gui.Abstractions.csproj" />
+  </ItemGroup>
+
+</Project>

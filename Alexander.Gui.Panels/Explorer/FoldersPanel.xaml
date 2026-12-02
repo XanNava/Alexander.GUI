@@ -1,0 +1,87 @@
+<!--
+  Storage (Folders) - visuals. Saved changes show at once in the running GUI.
+  The logic (FoldersPanel.cs) finds parts by x:Name: Root, Top,
+  SelectToggle, Up, PathBox, CopyButton, ViewButton, FilterSection,
+  AddFilter, FilterRows, Tree, Bottom, Targets, Buttons, SetFolder,
+  NewWindow, RunRow, CommandBox, Run, Status.
+  Spacing, padding and control heights come from theme.json (set in code);
+  the tree's rows too, since they're built from theme.json's "folders".
+-->
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      x:Name="Root" Padding="4" RowSpacing="4">
+  <Grid.RowDefinitions>
+    <RowDefinition Height="Auto" />
+    <RowDefinition Height="Auto" />
+    <RowDefinition Height="*" />
+    <RowDefinition Height="Auto" />
+  </Grid.RowDefinitions>
+
+  <StackPanel Spacing="4">
+  <!-- The storage device shown: a drop-down (a drive, or all of them) and its drawing - a
+       drive filling up with what's used, in a colour that follows how full it is. -->
+  <StackPanel x:Name="DriveSection" Spacing="3">
+    <ComboBox x:Name="DriveBox" HorizontalAlignment="Stretch" ToolTipService.ToolTip="The storage device shown below" />
+    <Border Padding="8,4" CornerRadius="4" Background="#14808080">
+      <TextBlock x:Name="DriveArt" FontFamily="Consolas" FontSize="12" LineHeight="14" LineStackingStrategy="BlockLineHeight" />
+    </Border>
+  </StackPanel>
+
+  <!-- ☑ picks several; ↑ parent; a path to go to; copy; the View menu. -->
+  <Grid x:Name="Top" ColumnSpacing="4">
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="Auto" />
+      <ColumnDefinition Width="Auto" />
+      <ColumnDefinition Width="*" />
+      <ColumnDefinition Width="Auto" />
+      <ColumnDefinition Width="Auto" />
+    </Grid.ColumnDefinitions>
+    <ToggleButton x:Name="SelectToggle" Content="☑"
+                  ToolTipService.ToolTip="Pick several folders (a tick box on each row), e.g. to copy their paths" />
+    <Button x:Name="Up" Grid.Column="1" Content="↑" ToolTipService.ToolTip="Parent folder" />
+    <TextBox x:Name="PathBox" Grid.Column="2" PlaceholderText="Type a path, press Enter" />
+    <Button x:Name="CopyButton" Grid.Column="3" Content="Copy path"
+            ToolTipService.ToolTip="Copy the full path of the selected folder(s) to the clipboard, one per line" />
+    <Button x:Name="ViewButton" Grid.Column="4" Content="View ▾" ToolTipService.ToolTip="Files, filters and refresh" />
+  </Grid>
+  </StackPanel>
+
+  <!-- Filters: a header with +, then one row per filter (built in code). -->
+  <StackPanel x:Name="FilterSection" Grid.Row="1" Spacing="2">
+    <Grid>
+      <!-- ▾ / ▸ folds the filters below the header away (kept). -->
+      <StackPanel Orientation="Horizontal" Spacing="2">
+        <Button x:Name="FilterFold" Content="&#x25BE;" Height="24" Width="28" Padding="0,0,0,2" MinWidth="0" MinHeight="0"
+                Background="Transparent" BorderThickness="0" VerticalAlignment="Center"
+                ToolTipService.ToolTip="Hide or show the filters" />
+        <TextBlock Text="Filters" Opacity="0.7" VerticalAlignment="Center" />
+      </StackPanel>
+      <Button x:Name="AddFilter" Content="+" HorizontalAlignment="Right" Padding="8,0,8,1" MinHeight="0" MinWidth="0"
+              ToolTipService.ToolTip="Add the selected folder as a filter" />
+    </Grid>
+    <ScrollViewer x:Name="FilterScroll" MaxHeight="150" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <StackPanel x:Name="FilterRows" />
+    </ScrollViewer>
+  </StackPanel>
+
+  <TreeView x:Name="Tree" Grid.Row="2" SelectionMode="Single" CanDragItems="True" />
+
+  <!-- Where the folder goes, and what to do with it. -->
+  <StackPanel x:Name="Bottom" Grid.Row="3" Spacing="4">
+    <TextBlock Text="Send to" Opacity="0.7" />
+    <ComboBox x:Name="Targets" HorizontalAlignment="Stretch" ToolTipService.ToolTip="The command window that receives the folder" />
+    <StackPanel x:Name="Buttons" Orientation="Horizontal" Spacing="4">
+      <Button x:Name="SetFolder" Content="Set folder" ToolTipService.ToolTip="Make the selected folder the target Shell's current folder (/cd)" />
+      <Button x:Name="NewWindow" Content="New window here" />
+    </StackPanel>
+    <Grid x:Name="RunRow" ColumnSpacing="4">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*" />
+        <ColumnDefinition Width="Auto" />
+      </Grid.ColumnDefinitions>
+      <TextBox x:Name="CommandBox" ToolTipService.ToolTip="Command to run in the selected folder, in the target window" />
+      <Button x:Name="Run" Grid.Column="1" Content="Run" />
+    </Grid>
+    <TextBlock x:Name="Status" TextWrapping="Wrap" />
+  </StackPanel>
+</Grid>

@@ -18,7 +18,13 @@
       built Shell (Alexander.Shell.exe on Windows, the Alexander.Shell
       apphost or its .dll elsewhere) starts much faster.
     -->
-    <AlexanderShellProject Condition="'$(AlexanderShellProject)' == ''">$(AlexanderRoot)/Alexander.Shell/Alexander.Shell.csproj</AlexanderShellProject>
+    <AlexanderShellProject Condition="'$(AlexanderShellProject)' == ''">$(AlexanderRoot)/Platform/Shell/Alexander.Shell.csproj</AlexanderShellProject>
+
+    <!--
+      The hot-loaded panels (visuals + logic) the GUI watches and rebuilds
+      while it runs. Lives in this solution.
+    -->
+    <AlexanderPanelsProject Condition="'$(AlexanderPanelsProject)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)Alexander.Gui.Panels/Alexander.Gui.Panels.csproj'))</AlexanderPanelsProject>
   </PropertyGroup>
 
 </Project>

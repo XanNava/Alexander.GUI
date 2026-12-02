@@ -42,6 +42,7 @@ internal sealed class ShellSession : IAsyncDisposable {
 	public event Action<SessionState>? StateChanged;
 	public event Action<long, string?, IReadOnlyList<G.DrawOp>>? Frame;   // view instance, title, ops
 	public event Action<long, string?>? ViewClosed;          // view instance, reason
+	public event Action<long, ViewToolFlags>? ViewTools;     // view instance, its tab-bar buttons (with each frame)
 	public event Action<int?>? Exited;                       // exit code, if known
 
 	public SessionState? State { get; private set; }
@@ -51,11 +52,16 @@ internal sealed class ShellSession : IAsyncDisposable {
 
 	public bool IsRunning => process is not null && !exited;
 
+	// When this Shell was launched ("dotnet run" builds it then): a source
+	// of the Shell's saved after this isn't in it (ShellUpdates).
+	public DateTime? StartedUtc { get; private set; }
+
 	// Launches the Shell and waits (asynchronously) until it reports Core
 	// ready or failed, or exits. Metrics and theme go first so service
 	// views lay out correctly from their first frame.
 	public async Task StartAsync(string shellPath, string launchFolder, G.TextMetrics metrics, string theme) {
 		await StartGate.WaitAsync(lifetime.Token);
+		StartedUtc = DateTime.UtcNow;
 
 		try {
 			var startInfo = CreateStartInfo(shellPath, launchFolder);
@@ -116,6 +122,38 @@ internal sealed class ShellSession : IAsyncDisposable {
 		catch {
 			return [];
 		}
+	}
+
+	// The AI command planner (Core's ICommandPlanner): what a plan would
+	// load and cost, then the plan itself. Throws InvalidOperationException
+	// with the Shell's message when it can't.
+	public async Task<PlannerInfoState> PlanInfoAsync(string prompt, string folder) {
+		var reply = await RequestAsync(new HostMessage { Type = HostMessageTypes.PlanInfo, Text = prompt, Folder = folder });
+		return reply.PlannerInfo ?? throw new InvalidOperationException(reply.Text ?? "The Shell gave no estimate.");
+	}
+
+	public async Task<CommandPlanState> PlanAsync(string prompt, string folder, string? profile) {
+		var reply = await RequestAsync(new HostMessage { Type = HostMessageTypes.Plan, Text = prompt, Folder = folder, Profile = profile });
+		return reply.Plan ?? throw new InvalidOperationException(reply.Text ?? "The Shell gave no plan.");
+	}
+
+	// One AI step (Core's IAiAsker). Throws InvalidOperationException with
+	// the reason when a limit or the provider stops it.
+	public async Task<AiAnswerState> AskAiAsync(string prompt, string? input, string folder) {
+		var reply = await RequestAsync(new HostMessage { Type = HostMessageTypes.Ask, Text = prompt, Input = input, Folder = folder });
+		return reply.Answer ?? throw new InvalidOperationException(reply.Text ?? "The Shell gave no answer.");
+	}
+
+	// A named Core call (ICoreCalls): JSON in, JSON out (null for none).
+	// The generic route - a new capability is a Core handler, so neither
+	// this nor the protocol changes for it. Throws InvalidOperationException
+	// with the Shell's message (unknown name, refused, Core too old).
+	public async Task<string?> CallAsync(string name, string? payloadJson) {
+		var reply = await RequestAsync(new HostMessage { Type = HostMessageTypes.Call, Name = name, Payload = payloadJson });
+
+		return reply.Type == HostMessageTypes.Error
+			? throw new InvalidOperationException(reply.Text ?? $"The call '{name}' failed.")
+			: reply.Payload;
 	}
 
 	public Task SendInitAsync(G.TextMetrics metrics, string theme) {
@@ -225,7 +263,52 @@ internal sealed class ShellSession : IAsyncDisposable {
 		}
 
 		startInfo.ArgumentList.Add(HostProtocol.HostArgument);
+
+		// Windows' variables as they are now, not as they were when the GUI
+		// started - so a key set since (ANTHROPIC_API_KEY...) reaches a
+		// restarted Shell without restarting the GUI. Then without the
+		// MSBuild settings a GUI started from Visual Studio carries, which
+		// would point "dotnet run" at the wrong MSBuild.
+		ApplyCurrentEnvironment(startInfo.Environment);
+		DotnetBuild.CleanEnvironment(startInfo);
 		return startInfo;
+	}
+
+	// Machine, then user variables (user wins) read fresh from the registry
+	// over this process's own; Path is machine + user joined, the way
+	// Windows builds it for a new sign-in. Variables only this process has
+	// (set by whatever started it) are kept. Windows only.
+	internal static void ApplyCurrentEnvironment(IDictionary<string, string?> environment) {
+		if (!OperatingSystem.IsWindows()) {
+			return;
+		}
+
+		var machine = Environment.GetEnvironmentVariables(EnvironmentVariableTarget.Machine);
+		var user = Environment.GetEnvironmentVariables(EnvironmentVariableTarget.User);
+
+		foreach (var scope in new[] { machine, user }) {
+			foreach (System.Collections.DictionaryEntry entry in scope) {
+				if (entry.Key is string name && !name.Equals("Path", StringComparison.OrdinalIgnoreCase)) {
+					environment[name] = Environment.ExpandEnvironmentVariables(entry.Value as string ?? "");
+				}
+			}
+		}
+
+		var paths = new[] { PathOf(machine), PathOf(user) }.Where(part => part.Length > 0).ToList();
+
+		if (paths.Count > 0) {
+			environment["Path"] = Environment.ExpandEnvironmentVariables(string.Join(';', paths));
+		}
+
+		static string PathOf(System.Collections.IDictionary scope) {
+			foreach (System.Collections.DictionaryEntry entry in scope) {
+				if (entry.Key is string name && name.Equals("Path", StringComparison.OrdinalIgnoreCase)) {
+					return (entry.Value as string ?? "").Trim(';');
+				}
+			}
+
+			return "";
+		}
 	}
 
 	private async Task MonitorExitAsync(Process running) {
@@ -331,7 +414,10 @@ internal sealed class ShellSession : IAsyncDisposable {
 				break;
 
 			case HostMessageTypes.Frame:
-				UiThread.Post(() => Frame?.Invoke(message.ViewInstance, message.Text, message.Ops ?? []));
+				UiThread.Post(() => {
+					Frame?.Invoke(message.ViewInstance, message.Text, message.Ops ?? []);
+					ViewTools?.Invoke(message.ViewInstance, (ViewToolFlags)message.ViewTools);
+				});
 				break;
 
 			case HostMessageTypes.ViewClosed:

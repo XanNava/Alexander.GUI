@@ -31,13 +31,38 @@
     views' drawings.
   -->
   <ItemGroup>
-    <ProjectReference Include="$(AlexanderRoot)/Platform/Hosting/*.csproj" />
-    <ProjectReference Include="$(AlexanderRoot)/Platform/Graphics/*.csproj" />
+    <ProjectReference Include="$(AlexanderRoot)/Platform/Hosting/Alexander.Hosting.csproj" />
+    <ProjectReference Include="$(AlexanderRoot)/Platform/Graphics/Alexander.Graphics.csproj" />
+  </ItemGroup>
+
+  <!--
+    Hot-loaded panels: the GUI compiles against Abstractions, and loads
+    Panels itself at run time (built here too, but not referenced, so it
+    can be rebuilt and swapped while the GUI runs).
+  -->
+  <ItemGroup>
+    <ProjectReference Include="../Alexander.Gui.Abstractions/Alexander.Gui.Abstractions.csproj" />
+    <ProjectReference Include="$(AlexanderPanelsProject)" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <!--
+    Rewrites the compiled panels as they load, so their input hooks go through each panel's pipe
+    (Gui.PanelWeaver). Cecil only reads and writes the assembly's metadata and IL.
+  -->
+  <ItemGroup>
+    <PackageReference Include="Mono.Cecil" Version="0.11.6" />
+  </ItemGroup>
+
+  <!-- The license text the first-run notice shows (Gui.LicenseNotice): the LICENSE.md this build was made from. -->
+  <ItemGroup>
+    <EmbeddedResource Include="../LICENSE.md" LogicalName="Alexander.Gui.LICENSE.md" />
   </ItemGroup>
 
   <!-- Baked in as the default Shell path; overridable in Settings. -->
   <ItemGroup>
     <AssemblyMetadata Include="AlexanderShellProject" Value="$(AlexanderShellProject)" />
+    <AssemblyMetadata Include="AlexanderPanelsProject" Value="$(AlexanderPanelsProject)" />
+    <AssemblyMetadata Include="AlexanderGuiProject" Value="$(MSBuildProjectFullPath)" />
   </ItemGroup>
 
 </Project>

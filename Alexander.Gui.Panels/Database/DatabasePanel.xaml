@@ -1,0 +1,221 @@
+<!--
+  Database - visuals. Saved changes show at once in the running GUI.
+  The logic (DatabasePanel*.cs) finds parts by x:Name:
+    Top row:   NewDb, OpenDb, SaveDb, SaveDbAs, AddTable, EditColumns, DropTable, AddRow, EditRow, DeleteRow, ReloadDb;
+               DbTitle, TableBox
+    Tabs:      TabTable, TabSearch, TabGraphics, TabReferences, TabVisualizer
+    Pages:     EmptyPage, TablePage, SearchPage, GraphicsPage, ReferencesPage, VisualizerPage;  StatusText
+    Table:     RowFilter, PagePrev, PageInfo, PageNext, TableGridHost, TableHint
+    Search:    SearchBox, SearchMode, SearchScope, SearchRecent, SearchRun, SearchHelpToggle, SearchStatus, SearchFacets,
+               SearchResultsHost, SearchHelp
+    Graphics:  ChartKind, ChartBy, ChartAggregate, ChartValue, ChartTop, ChartDraw, ChartHost, ChartCanvas, ChartNote
+    References: AddReference, RemoveReference, ShowInFan, ReferencesNote, RelationList, RowLinksTitle, RowLinks
+    Visualizer: FanRoot, FanExpand, FanReset, FanZoomOut, FanZoomIn, FanFit, FanScroll, FanCanvas, FanNote
+    Empty:     EmptyTitle, EmptyText, EmptyNew, EmptySample, EmptyOpen
+  Colours, spacing and control heights are set in code (from the theme).
+-->
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      x:Name="Root" Padding="6" RowSpacing="6">
+  <Grid.RowDefinitions>
+    <RowDefinition Height="Auto" />
+    <RowDefinition Height="Auto" />
+    <RowDefinition Height="Auto" />
+    <RowDefinition Height="*" />
+    <RowDefinition Height="Auto" />
+  </Grid.RowDefinitions>
+
+  <!-- The database's own controls: the file, the tables, the rows. -->
+  <ScrollViewer Grid.Row="0" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
+                HorizontalScrollMode="Auto" VerticalScrollMode="Disabled">
+    <StackPanel x:Name="Controls" Orientation="Horizontal" Spacing="4">
+      <Button x:Name="NewDb" Content="New" ToolTipService.ToolTip="Start a new, empty database file" />
+      <Button x:Name="OpenDb" Content="Open…" ToolTipService.ToolTip="Open a database: one from the databases folder, or any .adb file" />
+      <Button x:Name="SaveDb" Content="Save" ToolTipService.ToolTip="Changes are saved the moment you make them; this writes the file again (the version before is kept as .bak)" />
+      <Button x:Name="SaveDbAs" Content="Save as…" ToolTipService.ToolTip="Save a copy under another name and carry on in the copy" />
+      <Button x:Name="AddTable" Content="+ Table" Margin="12,0,0,0" ToolTipService.ToolTip="Add a table: its name and its columns" />
+      <Button x:Name="EditColumns" Content="Columns…" ToolTipService.ToolTip="Rename the table, add, change or remove its columns, and say which ones point at other tables" />
+      <Button x:Name="DropTable" Content="Drop table" ToolTipService.ToolTip="Delete the table and all its rows" />
+      <Button x:Name="AddRow" Content="+ Row" Margin="12,0,0,0" ToolTipService.ToolTip="Add a row to the table" />
+      <Button x:Name="EditRow" Content="Edit row" ToolTipService.ToolTip="Change the selected row (or double-click it)" />
+      <Button x:Name="DeleteRow" Content="Delete row" ToolTipService.ToolTip="Delete the selected rows" />
+      <Button x:Name="ReloadDb" Content="⟳" Margin="12,0,0,0" ToolTipService.ToolTip="Read the file again" />
+    </StackPanel>
+  </ScrollViewer>
+
+  <Grid Grid.Row="1" ColumnSpacing="8">
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="*" />
+      <ColumnDefinition Width="Auto" />
+      <ColumnDefinition Width="Auto" />
+    </Grid.ColumnDefinitions>
+    <TextBlock x:Name="DbTitle" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+    <TextBlock Grid.Column="1" Text="Table" VerticalAlignment="Center" Opacity="0.7" />
+    <ComboBox x:Name="TableBox" Grid.Column="2" MinWidth="170" />
+  </Grid>
+
+  <!-- Tabs, drawn like the dock's (the logic gives them the theme's colours). -->
+  <ScrollViewer Grid.Row="2" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
+                HorizontalScrollMode="Auto" VerticalScrollMode="Disabled">
+    <StackPanel Orientation="Horizontal" Spacing="0">
+      <Border x:Name="TabTable" Padding="12,5" BorderThickness="0,0,0,2"><TextBlock Text="Table" /></Border>
+      <Border x:Name="TabSearch" Padding="12,5" BorderThickness="0,0,0,2"><TextBlock Text="Search" /></Border>
+      <Border x:Name="TabGraphics" Padding="12,5" BorderThickness="0,0,0,2"><TextBlock Text="Graphics" /></Border>
+      <Border x:Name="TabReferences" Padding="12,5" BorderThickness="0,0,0,2"><TextBlock Text="References" /></Border>
+      <Border x:Name="TabVisualizer" Padding="12,5" BorderThickness="0,0,0,2"><TextBlock Text="Visualizer" /></Border>
+    </StackPanel>
+  </ScrollViewer>
+
+  <Grid Grid.Row="3">
+
+    <!-- No database open: start one. -->
+    <StackPanel x:Name="EmptyPage" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center"
+                Spacing="8" MaxWidth="460">
+      <TextBlock x:Name="EmptyTitle" Text="No database open" FontSize="18" FontWeight="SemiBold" />
+      <TextBlock x:Name="EmptyText" TextWrapping="Wrap" Opacity="0.75" />
+      <StackPanel Orientation="Horizontal" Spacing="6">
+        <Button x:Name="EmptyNew" Content="New database" />
+        <Button x:Name="EmptySample" Content="Open the sample shop" />
+        <Button x:Name="EmptyOpen" Content="Open…" />
+      </StackPanel>
+    </StackPanel>
+
+    <!-- Table: the rows, one selectable line each. -->
+    <Grid x:Name="TablePage" Visibility="Collapsed" RowSpacing="4">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="*" />
+        <RowDefinition Height="Auto" />
+      </Grid.RowDefinitions>
+      <Grid ColumnSpacing="4">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="Auto" />
+          <ColumnDefinition Width="Auto" />
+          <ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+        <TextBox x:Name="RowFilter" PlaceholderText="Filter rows: any column, or the name of a row it points at" />
+        <Button x:Name="PagePrev" Grid.Column="1" Content="‹" ToolTipService.ToolTip="Previous rows" />
+        <TextBlock x:Name="PageInfo" Grid.Column="2" VerticalAlignment="Center" TextAlignment="Center" MinWidth="130" FontSize="12" />
+        <Button x:Name="PageNext" Grid.Column="3" Content="›" ToolTipService.ToolTip="Next rows" />
+      </Grid>
+      <Border x:Name="TableGridHost" Grid.Row="1" BorderThickness="1" />
+      <TextBlock x:Name="TableHint" Grid.Row="2" FontSize="11" Opacity="0.7" TextWrapping="Wrap"
+                 Text="Click a row to select it (Ctrl or Shift for several). Double-click a cell to change it, or a reference to pick another row. Click a column's name to sort by it." />
+    </Grid>
+
+    <!-- Search: words across every table, or SQL. -->
+    <Grid x:Name="SearchPage" Visibility="Collapsed" RowSpacing="6">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="*" />
+        <RowDefinition Height="Auto" />
+      </Grid.RowDefinitions>
+      <Grid ColumnSpacing="4">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="Auto" />
+          <ColumnDefinition Width="Auto" />
+          <ColumnDefinition Width="Auto" />
+          <ColumnDefinition Width="Auto" />
+          <ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+        <TextBox x:Name="SearchBox" PlaceholderText="Words to find in any table (ann, status:open, price:>50) - or SQL (SELECT * FROM Customers)" />
+        <ComboBox x:Name="SearchMode" Grid.Column="1" MinWidth="110" ToolTipService.ToolTip="Auto: SQL when it starts with SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, SHOW or DESCRIBE" />
+        <ComboBox x:Name="SearchScope" Grid.Column="2" MinWidth="130" ToolTipService.ToolTip="Which tables a text search looks in" />
+        <ComboBox x:Name="SearchRecent" Grid.Column="3" MinWidth="90" PlaceholderText="Recent" />
+        <Button x:Name="SearchRun" Grid.Column="4" Content="Search" />
+        <Button x:Name="SearchHelpToggle" Grid.Column="5" Content="?" ToolTipService.ToolTip="What a search can say" />
+      </Grid>
+      <TextBlock x:Name="SearchStatus" Grid.Row="1" FontSize="12" TextWrapping="Wrap" />
+      <ScrollViewer Grid.Row="2" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
+                    HorizontalScrollMode="Auto" VerticalScrollMode="Disabled">
+        <StackPanel x:Name="SearchFacets" Orientation="Horizontal" Spacing="6" />
+      </ScrollViewer>
+      <Border x:Name="SearchResultsHost" Grid.Row="3" />
+      <TextBlock x:Name="SearchHelp" Grid.Row="4" Visibility="Collapsed" FontSize="11" Opacity="0.8" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+    </Grid>
+
+    <!-- Graphics: a table's data as a chart (the numbers come from SQL). -->
+    <Grid x:Name="GraphicsPage" Visibility="Collapsed" RowSpacing="6">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="*" />
+        <RowDefinition Height="Auto" />
+      </Grid.RowDefinitions>
+      <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
+                    HorizontalScrollMode="Auto" VerticalScrollMode="Disabled">
+        <StackPanel Orientation="Horizontal" Spacing="6">
+          <TextBlock Text="Chart" VerticalAlignment="Center" Opacity="0.7" />
+          <ComboBox x:Name="ChartKind" MinWidth="110" />
+          <TextBlock x:Name="ChartByLabel" Text="Group by" VerticalAlignment="Center" Opacity="0.7" />
+          <ComboBox x:Name="ChartBy" MinWidth="130" />
+          <TextBlock x:Name="ChartAggregateLabel" Text="Show" VerticalAlignment="Center" Opacity="0.7" />
+          <ComboBox x:Name="ChartAggregate" MinWidth="100" />
+          <TextBlock x:Name="ChartValueLabel" Text="of" VerticalAlignment="Center" Opacity="0.7" />
+          <ComboBox x:Name="ChartValue" MinWidth="130" />
+          <TextBlock x:Name="ChartTopLabel" Text="Top" VerticalAlignment="Center" Opacity="0.7" />
+          <TextBox x:Name="ChartTop" Width="56" Text="12" />
+          <Button x:Name="ChartDraw" Content="Draw" />
+        </StackPanel>
+      </ScrollViewer>
+      <Grid x:Name="ChartHost" Grid.Row="1">
+        <Canvas x:Name="ChartCanvas" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
+      </Grid>
+      <TextBlock x:Name="ChartNote" Grid.Row="2" FontSize="11" Opacity="0.7" TextWrapping="Wrap" />
+    </Grid>
+
+    <!-- References: which tables point at which, and what the selected row is joined to. -->
+    <Grid x:Name="ReferencesPage" Visibility="Collapsed" RowSpacing="6">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="2*" />
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="3*" />
+      </Grid.RowDefinitions>
+      <StackPanel Orientation="Horizontal" Spacing="4">
+        <Button x:Name="AddReference" Content="Add reference…" ToolTipService.ToolTip="Make a column of one table point at the rows of another" />
+        <Button x:Name="RemoveReference" Content="Remove reference" ToolTipService.ToolTip="Stop the selected column pointing at the other table (its numbers stay)" />
+        <Button x:Name="ShowInFan" Content="Show in visualizer" ToolTipService.ToolTip="Open the relation fan on the selected reference" />
+      </StackPanel>
+      <TextBlock x:Name="ReferencesNote" Grid.Row="1" FontSize="11" Opacity="0.7" TextWrapping="Wrap" />
+      <ListView x:Name="RelationList" Grid.Row="2" SelectionMode="Single" />
+      <TextBlock x:Name="RowLinksTitle" Grid.Row="3" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+      <ScrollViewer Grid.Row="4" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel x:Name="RowLinks" Spacing="4" />
+      </ScrollViewer>
+    </Grid>
+
+    <!-- Visualizer: the tables as bubbles, fanned round the root. -->
+    <Grid x:Name="VisualizerPage" Visibility="Collapsed" RowSpacing="6">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="*" />
+        <RowDefinition Height="Auto" />
+      </Grid.RowDefinitions>
+      <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
+                    HorizontalScrollMode="Auto" VerticalScrollMode="Disabled">
+        <StackPanel Orientation="Horizontal" Spacing="4">
+          <TextBlock Text="Root" VerticalAlignment="Center" Opacity="0.7" />
+          <ComboBox x:Name="FanRoot" MinWidth="140" ToolTipService.ToolTip="The table in the middle of the fan" />
+          <Button x:Name="FanExpand" Content="Expand all" ToolTipService.ToolTip="Add every table that connects to the fan, level by level" />
+          <Button x:Name="FanReset" Content="Reset" ToolTipService.ToolTip="Start again from the root with its direct connections" />
+          <Button x:Name="FanZoomOut" Content="–" ToolTipService.ToolTip="Smaller" />
+          <Button x:Name="FanZoomIn" Content="+" ToolTipService.ToolTip="Bigger" />
+          <Button x:Name="FanFit" Content="Fit" ToolTipService.ToolTip="Fit the whole fan in the window" />
+        </StackPanel>
+      </ScrollViewer>
+      <ScrollViewer x:Name="FanScroll" Grid.Row="1" BorderThickness="1"
+                    HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
+                    HorizontalScrollMode="Auto" VerticalScrollMode="Auto">
+        <Canvas x:Name="FanCanvas" />
+      </ScrollViewer>
+      <TextBlock x:Name="FanNote" Grid.Row="2" FontSize="11" Opacity="0.7" TextWrapping="Wrap" />
+    </Grid>
+  </Grid>
+
+  <TextBlock x:Name="StatusText" Grid.Row="4" FontSize="11" Opacity="0.75" TextTrimming="CharacterEllipsis" />
+</Grid>
