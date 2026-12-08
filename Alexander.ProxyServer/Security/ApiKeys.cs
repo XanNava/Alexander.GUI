@@ -48,6 +48,14 @@ public sealed class ApiKeys {
 		}
 
 		try {
+			// The list as JSON, or the same JSON as base64: a cloud CLI on Windows mangles the quotes of a JSON value, base64 goes through unharmed.
+			keysJson = keysJson.TrimStart();
+
+			if (!keysJson.StartsWith('[')) {
+				var plain = keysJson.Trim().Replace('-', '+').Replace('_', '/');
+				keysJson = Encoding.UTF8.GetString(Convert.FromBase64String(plain.PadRight(plain.Length + (4 - plain.Length % 4) % 4, '=')));
+			}
+
 			var records = JsonSerializer.Deserialize<List<KeyRecord>>(keysJson, new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? [];
 
 			foreach (var record in records) {
@@ -59,8 +67,8 @@ public sealed class ApiKeys {
 				byId[record.Id] = record;
 			}
 		}
-		catch (JsonException) {
-			problem = "Relay__KeysJson is not valid JSON: every request will be refused";
+		catch (Exception exception) when (exception is JsonException or FormatException) {
+			problem = "Relay__KeysJson is neither JSON nor base64 of JSON: every request will be refused";
 		}
 	}
 
