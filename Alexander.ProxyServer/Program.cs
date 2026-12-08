@@ -281,7 +281,7 @@ app.MapPost("/v1/commands", async context => {
 
 	var problem =
 		method is not ("GET" or "POST" or "PATCH" or "PUT" or "DELETE") ? "bad method"
-		: !Regex.IsMatch(path, @"^/v1/[A-Za-z0-9._~/%-]{1,200}$") || path.Contains("..", StringComparison.Ordinal) ? "bad path"
+		: !Regex.IsMatch(path, @"^/v1/[A-Za-z0-9._~/%-]{1,420}$") || path.Contains("..", StringComparison.Ordinal) ? "bad path"
 		: !Regex.IsMatch(query, @"^[A-Za-z0-9._~%&=+-]{0,300}$") ? "bad query"
 		: commandBody.Length > CommandQueue.MaxBodyChars ? "body too big"
 		: !Regex.IsMatch(nonce, @"^[A-Za-z0-9_-]{8,64}$") ? "bad nonce"
@@ -368,7 +368,10 @@ app.MapGet("/v1/agent/next", async context => {
 	await Http.Reply(context, 200, new {
 		commands = taken.Select(command => new { command.Id, command.By, command.Method, command.Path, command.Query, command.Body, command.Nonce, command.Ts, command.Sig }),
 		pollHintMs = relay.PollHintMs(now),
-		now = Http.Iso(now)
+		now = Http.Iso(now),
+		// What the relay holds, so the PC sees at once when it has been restarted and lost its state.
+		uptimeS = (int)(now - relay.Started).TotalSeconds,
+		channels = state.Versions()
 	});
 });
 
