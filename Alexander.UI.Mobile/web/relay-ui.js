@@ -95,7 +95,10 @@ function relayTargetCard(target, snap) {
 	const [label, tone] = RELAY_STATE[target.state] || RELAY_STATE.unknown;
 	const lines = [];
 
-	if (target.agent === true) {
+	// Not said for a relay that can't be reached: what it last told us is old news.
+	if (target.state === 'down' || target.state === 'rejected') {
+		// (the error line below says what is wrong)
+	} else if (target.agent === true) {
 		lines.push('The PC is connected here' + (target.agentAge != null && target.agentAge > 5 ? ` (seen ${target.agentAge} s ago)` : '') + '.');
 	} else if (target.agent === false) {
 		lines.push("The PC isn't connected here.");
