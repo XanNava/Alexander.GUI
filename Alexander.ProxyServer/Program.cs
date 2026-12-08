@@ -202,6 +202,8 @@ app.MapGet("/v1/status", async context => {
 		handoff = relay.Handoff,
 		maxWaitS = options.MaxWaitSeconds,
 		pollHintMs = relay.PollHintMs(now),
+		// How often the PC looks for commands while nobody is using the app: what a phone's first command may have to wait for.
+		idlePollS = options.IdlePollSeconds,
 		channels = state.Versions(),
 		queue = new { pending, taken }
 	});

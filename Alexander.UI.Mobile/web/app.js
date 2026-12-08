@@ -438,7 +438,7 @@ function usageBlock(used) {
 
 async function workersView(gen, projectId) {
 	setBar('Workers', '#/', true);
-	const holder = h('div');
+	const holder = h('div', null, h('p', { class: 'empty', text: 'Loading…' }));
 	view.replaceChildren(holder);
 
 	const paint = async () => {

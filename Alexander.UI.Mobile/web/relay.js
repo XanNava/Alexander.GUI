@@ -136,7 +136,7 @@ const Relay = (() => {
 		targets = saved.targets.map(item => ({
 			name: item.name, url: item.url, key: item.key, host: new URL(item.url).host,
 			level: 'unknown', meters: [], period: null, resetAt: 0, overUntil: 0, downUntil: 0, fails: 0, rejected: false,
-			agent: null, agentAge: null, handoff: null, maxWaitS: 25, error: '', lastOk: 0, statusAt: 0, preferred: false
+			agent: null, agentAge: null, handoff: null, maxWaitS: 25, idlePollS: 120, error: '', lastOk: 0, statusAt: 0, preferred: false
 		}));
 
 		me.paired = !!signKey && targets.length > 0;
@@ -417,6 +417,7 @@ const Relay = (() => {
 			target.agentAge = json.agent && json.agent.ageS != null ? json.agent.ageS : null;
 			target.handoff = json.handoff || null;
 			target.maxWaitS = typeof json.maxWaitS === 'number' ? json.maxWaitS : 25;
+			target.idlePollS = typeof json.idlePollS === 'number' ? json.idlePollS : 120;
 			target.statusAt = now();
 
 			if (json.limit) {
@@ -570,8 +571,21 @@ const Relay = (() => {
 
 		const target = sent.target;
 		const id = sent.json.id;
-		const deadline = now() + 75000;
+		let deadline = now() + 75000;
 		let misses = 0;
+
+		// While nobody uses the app the PC only looks for commands every so often (so a free host can sleep). Say so, and wait
+		// that long, rather than leave a blank screen and then an error for a command that is about to run.
+		const age = target.agentAge == null ? null : target.agentAge + (now() - target.statusAt) / 1000;
+
+		if (age !== null && target.idlePollS > 0 && age > target.maxWaitS + 5) {
+			const eta = Math.max(0, target.idlePollS - age);
+
+			if (eta > 6) {
+				deadline = now() + (eta + 45) * 1000;
+				say(`The PC looks for commands about every ${target.idlePollS} s while the app isn't open: up to ${Math.ceil(eta)} s to wait.`);
+			}
+		}
 
 		// The answer comes back by the same relay (it holds the command). Waiting there can fail without the command failing, so
 		// a few short stumbles are ridden out; after that the honest answer is "unknown".
