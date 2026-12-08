@@ -2,8 +2,8 @@
 
 // Keeps the app's own files so it opens (and says the PC can't be reached) when the phone is offline. Never touches /v1/:
 // nothing from the API is ever stored here. Files are fetched first, so a change saved on the PC shows on the next load.
-const CACHE = 'alexander-shell-1';
-const SHELL = ['./', 'app.js', 'style.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
+const CACHE = 'alexander-shell-2';
+const SHELL = ['./', 'app.js', 'relay.js', 'relay-ui.js', 'style.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', event => {
 	event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -26,9 +26,11 @@ self.addEventListener('fetch', event => {
 				if (response.ok) {
 					const copy = response.clone();
 					caches.open(CACHE).then(cache => cache.put(event.request, copy));
+					return response;
 				}
 
-				return response;
+				// A relay at its free-tier limit answers 429 to everything: the copy we have is better than that.
+				return caches.match(event.request).then(found => found || response);
 			})
 			.catch(() => caches.match(event.request).then(found => found || Response.error())));
 });

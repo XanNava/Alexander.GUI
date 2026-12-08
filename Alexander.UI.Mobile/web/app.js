@@ -89,8 +89,9 @@ function setBar(title, back, gear) {
 	gearBtn.hidden = !gear;
 }
 
+// Through a relay every refresh is several requests of a free-tier allowance, so things are looked at a good deal less often.
 function every(ms, work) {
-	app.timers.push(setInterval(() => { if (!document.hidden) { work(); } }, ms));
+	app.timers.push(setInterval(() => { if (!document.hidden) { work(); } }, Relay.active ? Math.max(Math.round(ms * 2.5), 4000) : ms));
 }
 
 function stopTimers() {
@@ -120,6 +121,10 @@ class ApiError extends Error {
 }
 
 async function api(method, path, body) {
+	if (Relay.active) {
+		return Relay.api(method, path, body);
+	}
+
 	const init = { method, credentials: 'same-origin', headers: { Accept: 'application/json' }, cache: 'no-store' };
 
 	if (method !== 'GET') {
@@ -246,6 +251,16 @@ async function route() {
 	view.replaceChildren(h('p', { class: 'empty', text: 'Loading…' }));
 
 	try {
+		// Through a relay there is no sign-in on this page: the pairing is the sign-in (and every command is signed).
+		if (Relay.active) {
+			if (!Relay.paired) {
+				return relayPairView();
+			}
+
+			app.auth = { configured: true, signedIn: true };
+			app.me = { scopes: ['read', 'run', 'edit'] };
+		}
+
 		if (!app.auth) {
 			app.auth = await api('GET', '/v1/auth/state');
 			app.me = null;
@@ -264,19 +279,20 @@ async function route() {
 		}
 
 		app.me = app.me || await api('GET', '/v1/me');
-		gearBtn.onclick = () => { location.hash = '#/s'; };
+		gearBtn.onclick = () => { location.hash = Relay.active ? '#/r' : '#/s'; };
 		const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
 
 		switch (parts[0]) {
 			case 'p': return await workersView(gen, parts[1] || '');
 			case 'w': return await workerView(gen, parts[1] || '');
-			case 's': return await securityView(gen);
+			case 's': return Relay.active ? await relayStatusView(gen) : await securityView(gen);
+			case 'r': return await relayStatusView(gen);
 			default: return await projectsView(gen);
 		}
 	} catch (error) {
 		if (gen === app.gen && error.status !== 401) {
 			setBar('Alexander', null, false);
-			view.replaceChildren(h('p', { class: 'empty error', text: error.status === 0 ? "Can't reach the PC." : error.message }), h('div', { class: 'actions' }, h('button', { class: 'btn', type: 'button', onclick: route }, 'Try again')));
+			view.replaceChildren(h('p', { class: 'empty error', text: error.status === 0 && !Relay.active ? "Can't reach the PC." : error.message }), h('div', { class: 'actions' }, h('button', { class: 'btn', type: 'button', onclick: route }, 'Try again')));
 		}
 	}
 }
@@ -839,4 +855,13 @@ if ('serviceWorker' in navigator) {
 	navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 
-route();
+// The relay's state decides the banner (which relay, whether the PC is connected); app.js only shows it.
+Relay.onChange(() => {
+	if (Relay.paired) {
+		const text = Relay.banner();
+		banner.textContent = text;
+		banner.hidden = !text;
+	}
+});
+
+Relay.init().catch(() => {}).then(route);
