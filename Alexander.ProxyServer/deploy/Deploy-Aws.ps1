@@ -4,7 +4,7 @@
 #   .\Deploy-Aws.ps1 -Go                does it
 #   .\Deploy-Aws.ps1 -Go -Remove        takes it down (function, its URL, its role)
 #
-# Before -Go: an AWS account, the AWS CLI (https://aws.amazon.com/cli/) set up with `aws configure` (or SSO login) by you - this script
+# Before -Go (the walkthrough, docs\AWS-Setup.md, has the screens): an AWS account, the AWS CLI (https://aws.amazon.com/cli/) signed in by you with `aws login` (or `aws configure` / SSO) - this script
 # never sees or types a key. Needs the .NET SDK here: the relay is published as a Lambda package (-p:CloudHost=lambda adds the
 # Amazon.Lambda.AspNetCoreServer.Hosting package, so this build needs the internet once).
 #
@@ -47,6 +47,9 @@ Write-Host ("AWS Lambda - {0} in {1}  ({2})" -f $Name, $Region, $(if ($Go) { 'do
 if ($Go) {
 	Assert-Tool 'aws' 'Install the AWS CLI: https://aws.amazon.com/cli/'
 	Assert-Tool 'dotnet' 'Install the .NET SDK: https://dotnet.microsoft.com/download'
+
+	# The publish step compiles. Run this script, and everything it starts, below normal priority so a game or a call keeps its CPU.
+	try { (Get-Process -Id $PID).PriorityClass = 'BelowNormal' } catch { }
 }
 
 if ($Remove) {
@@ -74,7 +77,7 @@ try {
 		& aws sts get-caller-identity *> $null
 
 		if ($LASTEXITCODE -ne 0) {
-			throw 'The AWS CLI has no working login. Run "aws configure" (or "aws sso login") yourself, then run this script again.'
+			throw 'The AWS CLI has no working login. Run "aws login" (or "aws configure" / "aws sso login") yourself, then run this script again.'
 		}
 
 		New-Item -ItemType Directory -Force $work | Out-Null
@@ -85,10 +88,20 @@ try {
 	Write-Host ''
 	Write-Host '  Steps:'
 	Invoke-Step 'publish the relay as a Lambda package' {
-		dotnet publish $project -c Release -r linux-x64 --self-contained false -p:CloudHost=lambda -o (Join-Path $work 'out') --nologo
+		# One compiler process and none left running afterwards (this script runs below normal priority, see above): gentle on a busy PC.
+		dotnet publish $project -c Release -r linux-x64 --self-contained false -p:CloudHost=lambda -o (Join-Path $work 'out') --nologo -m:1 -nodeReuse:false -p:UseSharedCompilation=false
+		$publishExit = $LASTEXITCODE
+		dotnet build-server shutdown *> $null
+
+		# A failed publish must stop the script here, not be hidden by the zip step's success.
+		if ($publishExit -ne 0) {
+			$global:LASTEXITCODE = $publishExit
+			return
+		}
+
 		Add-Type -AssemblyName System.IO.Compression.FileSystem
 		[IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $work 'out'), $zip)
-		$global:LASTEXITCODE = 0
+		$global:LASTEXITCODE = $(if (Test-Path $zip) { 0 } else { 1 })
 	} 'dotnet publish Alexander.ProxyServer.csproj -c Release -r linux-x64 --self-contained false -p:CloudHost=lambda   (then zip the folder)' -Go:$Go
 	Invoke-Step 'make the function''s role' { aws iam create-role --role-name $role --assume-role-policy-document "file://$trust" --output none } "aws iam create-role --role-name $role --assume-role-policy-document file://trust.json" -Go:$Go
 	Invoke-Step 'let it write logs (CloudWatch), nothing else' { aws iam attach-role-policy --role-name $role --policy-arn arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole } "aws iam attach-role-policy --role-name $role --policy-arn arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole" -Go:$Go
