@@ -122,6 +122,10 @@ try {
 	Invoke-Step 'give the function a public https address (the relay checks its own keys)' { aws lambda create-function-url-config --function-name $Name --region $Region --auth-type NONE --output none } "aws lambda create-function-url-config --function-name $Name --region $Region --auth-type NONE" -Go:$Go
 	Invoke-Step 'allow calls to that address' { aws lambda add-permission --function-name $Name --region $Region --statement-id public-url --action lambda:InvokeFunctionUrl --principal '*' --function-url-auth-type NONE --output none } "aws lambda add-permission --function-name $Name --region $Region --statement-id public-url --action lambda:InvokeFunctionUrl --principal * --function-url-auth-type NONE" -Go:$Go
 
+	# Since October 2025 a new function URL needs this second permission as well (AWS docs, "Control access to Lambda function URLs"):
+	# without it the address answers 403. Only calls that come in through the function URL are allowed.
+	Invoke-Step 'also allow the function to run for calls through that address (AWS now requires both permissions)' { aws lambda add-permission --function-name $Name --region $Region --statement-id public-url-invoke --action lambda:InvokeFunction --principal '*' --invoked-via-function-url --output none } "aws lambda add-permission --function-name $Name --region $Region --statement-id public-url-invoke --action lambda:InvokeFunction --principal * --invoked-via-function-url" -Go:$Go
+
 	if ($Go) {
 		$url = (aws lambda get-function-url-config --function-name $Name --region $Region --query FunctionUrl --output text | Select-Object -First 1)
 
