@@ -34,7 +34,8 @@ if (Environment.GetEnvironmentVariable("PORT") is { Length: > 0 } port && Enviro
 }
 
 #if LAMBDA_HOST
-builder.Services.AddAWSLambdaHosting(LambdaEventSource.FunctionUrl);
+// A Lambda Function URL delivers the API Gateway HTTP API payload format 2.0 (AWS docs, "Invoking Lambda function URLs"): HttpApi.
+builder.Services.AddAWSLambdaHosting(LambdaEventSource.HttpApi);
 #endif
 
 var options = builder.Configuration.GetSection(RelayOptions.Section).Get<RelayOptions>() ?? new RelayOptions();
