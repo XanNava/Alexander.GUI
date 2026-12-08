@@ -84,15 +84,18 @@ internal sealed partial class RelayAgent : IDisposable {
 
 		stop.Cancel();
 
-		try {
-			loop?.Wait(TimeSpan.FromSeconds(3));
+		// Called on the UI thread, under PhoneApi's lock, while the panels reload: never wait here. The loop ends by itself within a
+		// moment (everything it awaits takes the token) and the wire goes with it.
+		if (loop is { } running) {
+			_ = running.ContinueWith(_ => {
+				wire.Dispose();
+				stop.Dispose();
+			}, TaskScheduler.Default);
 		}
-		catch (AggregateException) {
-			// Stopping: whatever the loop was doing is not needed.
+		else {
+			wire.Dispose();
+			stop.Dispose();
 		}
-
-		wire.Dispose();
-		stop.Dispose();
 	}
 
 	// --- what the panel and the scripts see ---------------------------------------------------------------------------
