@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!--
+    Alexander.ProxyServer - the relay between the PC and the phone. It runs on a free cloud host (IBM Code Engine,
+    Azure App Service, AWS Lambda, ...) and never needs an inbound port on the PC: the PC's agent pushes state up and
+    pulls commands down, the phone reads the state and queues commands. No NuGet packages: the framework only.
+    How it works and how to run it: README.md. Deploying it: deploy\*.ps1.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Alexander.ProxyServer</RootNamespace>
+    <AssemblyName>Alexander.ProxyServer</AssemblyName>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <!-- The AWS Lambda build (deploy\Deploy-Aws.ps1) adds -p:CloudHost=lambda: one extra package, only then. -->
+    <DefineConstants Condition="'$(CloudHost)' == 'lambda'">$(DefineConstants);LAMBDA_HOST</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(CloudHost)' == 'lambda'">
+    <PackageReference Include="Amazon.Lambda.AspNetCoreServer.Hosting" Version="1.*" />
+  </ItemGroup>
+
+  <!--
+    The phone app (Alexander.UI.Mobile\web) is served by the relay too, so a phone can install it from any target and it
+    keeps working when one of them is out of its limits. Copied beside the program as wwwroot (build and publish).
+  -->
+  <ItemGroup>
+    <Content Include="..\Alexander.UI.Mobile\web\**\*" Link="wwwroot\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Compile Remove="tests\**" />
+    <Content Remove="tests\**" />
+    <None Remove="tests\**" />
+  </ItemGroup>
+
+</Project>
