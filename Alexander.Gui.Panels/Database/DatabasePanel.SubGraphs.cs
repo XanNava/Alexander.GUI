@@ -124,7 +124,7 @@ public sealed partial class DatabasePanel {
 
 			if (table.Equals(AlexanderStateDb.PanelsTable, StringComparison.OrdinalIgnoreCase)) {
 				foreach (var panel in summary.PanelDatabases) {
-					var title = string.IsNullOrWhiteSpace(panel.Title) ? Path.GetFileNameWithoutExtension(panel.File) : panel.Title;
+					var title = string.IsNullOrWhiteSpace(panel.Title) ? System.IO.Path.GetFileNameWithoutExtension(panel.File) : panel.Title;
 
 					found.Add(new SubNode(DbId(panel.File), table, SubKind.Panel, title, panel.Kind, $"{title}: the panel's database{(panel.Open ? "" : " (the panel is closed)")}\n{panel.File}", panel.File) { Dim = !panel.Open });
 				}
@@ -141,7 +141,7 @@ public sealed partial class DatabasePanel {
 	}
 
 	private void AddWorker(List<SubNode> found, string table, DbWorkerLink link) {
-		var title = string.IsNullOrWhiteSpace(link.Name) ? Path.GetFileNameWithoutExtension(link.File) : link.Name;
+		var title = string.IsNullOrWhiteSpace(link.Name) ? System.IO.Path.GetFileNameWithoutExtension(link.File) : link.Name;
 		var id = DbId(link.File);
 		var open = IsOpen(id, false);
 		var graph = open ? Cached(graphCache, link.File, WorkerGraph.Read) : null;
@@ -192,7 +192,7 @@ public sealed partial class DatabasePanel {
 					_ => ("", "File made or changed")
 				};
 
-				var shownText = item.Kind == SubKind.File ? Path.GetFileName(item.Text.TrimEnd('\\', '/')) : item.Text;
+				var shownText = item.Kind == SubKind.File ? System.IO.Path.GetFileName(item.Text.TrimEnd('\\', '/')) : item.Text;
 				found.Add(new SubNode(itemId, stepId, item.Kind, Shorten(mark + shownText, 26), null, $"{what}: {Shorten(item.Text, 300)}", null) { Dim = item.Done });
 			}
 
