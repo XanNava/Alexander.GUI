@@ -102,7 +102,7 @@ try {
 		New-LambdaZip (Join-Path $work 'out') $zip
 		$global:LASTEXITCODE = $(if (Test-Path $zip) { 0 } else { 1 })
 	} 'dotnet publish Alexander.ProxyServer.csproj -c Release -r linux-x64 --self-contained false -p:CloudHost=lambda   (then zip the folder)' -Go:$Go
-	Invoke-Step 'make the function''s role' { aws iam create-role --role-name $role --assume-role-policy-document "file://$trust" --output none } "aws iam create-role --role-name $role --assume-role-policy-document file://trust.json" -Go:$Go
+	Invoke-Step 'make the function''s role' { aws iam create-role --role-name $role --assume-role-policy-document "file://$trust" --output off } "aws iam create-role --role-name $role --assume-role-policy-document file://trust.json" -Go:$Go
 	Invoke-Step 'let it write logs (CloudWatch), nothing else' { aws iam attach-role-policy --role-name $role --policy-arn arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole } "aws iam attach-role-policy --role-name $role --policy-arn arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole" -Go:$Go
 
 	if ($Go) {
@@ -116,7 +116,7 @@ try {
 	}
 
 	Invoke-Step 'create the function (256 MB, 30 s, settings = hashes only)' {
-		aws lambda create-function --function-name $Name --region $Region --runtime $Runtime --handler Alexander.ProxyServer --role $roleArn --zip-file "fileb://$zip" --memory-size 256 --timeout 30 --architectures x86_64 --environment "file://$envJson" --output none
+		aws lambda create-function --function-name $Name --region $Region --runtime $Runtime --handler Alexander.ProxyServer --role $roleArn --zip-file "fileb://$zip" --memory-size 256 --timeout 30 --architectures x86_64 --environment "file://$envJson" --output off
 	} "aws lambda create-function --function-name $Name --region $Region --runtime $Runtime --handler Alexander.ProxyServer --role $roleArn --zip-file fileb://relay.zip --memory-size 256 --timeout 30 --environment file://env.json" -Go:$Go
 
 	# One instance: the relay keeps its state in memory. Some accounts can't reserve concurrency yet; that is a warning, not a stop.
@@ -124,19 +124,19 @@ try {
 	Write-Host "      aws lambda put-function-concurrency --function-name $Name --region $Region --reserved-concurrent-executions 1" -ForegroundColor DarkGray
 
 	if ($Go) {
-		aws lambda put-function-concurrency --function-name $Name --region $Region --reserved-concurrent-executions 1 --output none
+		aws lambda put-function-concurrency --function-name $Name --region $Region --reserved-concurrent-executions 1 --output off
 
 		if ($LASTEXITCODE -ne 0) {
 			Write-Warning 'AWS would not reserve concurrency for this account. The relay works, but two instances could each hold half of its state; ask AWS to raise the account concurrency quota.'
 		}
 	}
 
-	Invoke-Step 'give the function a public https address (the relay checks its own keys)' { aws lambda create-function-url-config --function-name $Name --region $Region --auth-type NONE --output none } "aws lambda create-function-url-config --function-name $Name --region $Region --auth-type NONE" -Go:$Go
-	Invoke-Step 'allow calls to that address' { aws lambda add-permission --function-name $Name --region $Region --statement-id public-url --action lambda:InvokeFunctionUrl --principal '*' --function-url-auth-type NONE --output none } "aws lambda add-permission --function-name $Name --region $Region --statement-id public-url --action lambda:InvokeFunctionUrl --principal * --function-url-auth-type NONE" -Go:$Go
+	Invoke-Step 'give the function a public https address (the relay checks its own keys)' { aws lambda create-function-url-config --function-name $Name --region $Region --auth-type NONE --output off } "aws lambda create-function-url-config --function-name $Name --region $Region --auth-type NONE" -Go:$Go
+	Invoke-Step 'allow calls to that address' { aws lambda add-permission --function-name $Name --region $Region --statement-id public-url --action lambda:InvokeFunctionUrl --principal '*' --function-url-auth-type NONE --output off } "aws lambda add-permission --function-name $Name --region $Region --statement-id public-url --action lambda:InvokeFunctionUrl --principal * --function-url-auth-type NONE" -Go:$Go
 
 	# Since October 2025 a new function URL needs this second permission as well (AWS docs, "Control access to Lambda function URLs"):
 	# without it the address answers 403. Only calls that come in through the function URL are allowed.
-	Invoke-Step 'also allow the function to run for calls through that address (AWS now requires both permissions)' { aws lambda add-permission --function-name $Name --region $Region --statement-id public-url-invoke --action lambda:InvokeFunction --principal '*' --invoked-via-function-url --output none } "aws lambda add-permission --function-name $Name --region $Region --statement-id public-url-invoke --action lambda:InvokeFunction --principal * --invoked-via-function-url" -Go:$Go
+	Invoke-Step 'also allow the function to run for calls through that address (AWS now requires both permissions)' { aws lambda add-permission --function-name $Name --region $Region --statement-id public-url-invoke --action lambda:InvokeFunction --principal '*' --invoked-via-function-url --output off } "aws lambda add-permission --function-name $Name --region $Region --statement-id public-url-invoke --action lambda:InvokeFunction --principal * --invoked-via-function-url" -Go:$Go
 
 	if ($Go) {
 		$url = (aws lambda get-function-url-config --function-name $Name --region $Region --query FunctionUrl --output text | Select-Object -First 1)
