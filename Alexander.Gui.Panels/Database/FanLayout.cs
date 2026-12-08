@@ -38,7 +38,7 @@ internal static class FanLayout {
 	// The least air between two bubbles, in layout units; each round of spreading makes the lines this much longer.
 	private const float Gap = 10f;
 	private const float Growth = 1.1f;
-	private const float MostScale = 6f;
+	private const float MostScale = 12f;
 	private const int MostRounds = 90;
 
 	public static List<FanPlacement> Compute(IReadOnlyList<FanItem> items, float unit, bool stagger = true) {
