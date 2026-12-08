@@ -27,7 +27,8 @@ param(
 	[switch]$DeleteProject
 )
 
-$ErrorActionPreference = 'Stop'
+# Native tools write progress to stderr; failures are caught by their exit codes (Invoke-Step), not by PowerShell's error stream.
+$ErrorActionPreference = 'Continue'
 . "$PSScriptRoot\Common.ps1"
 
 if ($Name -notmatch '^[a-z][a-z0-9-]{0,30}$') {
