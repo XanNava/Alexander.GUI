@@ -33,7 +33,8 @@ internal sealed record FanPlacement(string Table, string? Parent, Vector2 Positi
 //   * Bubbles never overlap: when two would (two sub graphs of the same table, or a branch
 //     reaching into the next one), the lines from their lowest common parent to ALL of its
 //     connected bubbles get longer - by a tenth a time - until nothing touches. So a parent
-//     with many sub graphs simply gets a wider ring, and the tables round it make room.
+//     with many sub graphs simply gets a wider ring, and the tables round it make room. (The lines grow to 40 times
+//     the plain length at most: past that the bubbles are left touching rather than the fan growing for ever.)
 internal static class FanLayout {
 	// The least air between two bubbles, in layout units; each round of spreading makes the lines this much longer.
 	private const float Gap = 10f;
@@ -133,7 +134,7 @@ internal static class FanLayout {
 
 			for (var a = 0; a < result.Count; a++) {
 				for (var b = a + 1; b < result.Count; b++) {
-					if (Vector2.Distance(result[a].Position, result[b].Position) >= result[a].Radius + result[b].Radius + Gap) {
+					if ((result[a].Position - result[b].Position).LengthSquared() >= (result[a].Radius + result[b].Radius + Gap) * (result[a].Radius + result[b].Radius + Gap)) {
 						continue;
 					}
 
