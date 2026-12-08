@@ -39,10 +39,18 @@ internal sealed class PhoneWiring : IDisposable {
 
 	public bool IsAttached => Volatile.Read(ref backend) is not null;
 
-	// Alexander.GUI\Phone\web, found from the panels project (Directory.Build.props bakes its path in).
+	// Alexander.GUI\Alexander.UI.Mobile\web (the phone app's own project), found from the panels project (Directory.Build.props bakes
+	// its path in). The old place, Alexander.GUI\Phone\web, is still used when only that one exists.
 	private static string WebRoot() {
 		var panels = BuildDefaults.PanelsProject is { Length: > 0 } project ? Path.GetDirectoryName(project) : null;
-		return panels is null ? Path.Combine(AppContext.BaseDirectory, "phone-web") : Path.GetFullPath(Path.Combine(panels, "..", "Phone", "web"));
+
+		if (panels is null) {
+			return Path.Combine(AppContext.BaseDirectory, "phone-web");
+		}
+
+		var mobile = Path.GetFullPath(Path.Combine(panels, "..", "Alexander.UI.Mobile", "web"));
+		var old = Path.GetFullPath(Path.Combine(panels, "..", "Phone", "web"));
+		return !Directory.Exists(mobile) && Directory.Exists(old) ? old : mobile;
 	}
 
 	public void Dispose() {
