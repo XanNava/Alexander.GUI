@@ -171,6 +171,9 @@ if (webRoot is not null) {
 	});
 }
 
+// Routing after the files: with routing first, "/" would already belong to the catch-all route below and the files would be skipped.
+app.UseRouting();
+
 // --- open: what a phone asks before it has a key ----------------------------------------------------------------------
 
 app.MapGet("/relay.json", context => Http.Reply(context, 200, new { relay = true, name = options.Name, version = Version }));
