@@ -99,8 +99,7 @@ try {
 			return
 		}
 
-		Add-Type -AssemblyName System.IO.Compression.FileSystem
-		[IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $work 'out'), $zip)
+		New-LambdaZip (Join-Path $work 'out') $zip
 		$global:LASTEXITCODE = $(if (Test-Path $zip) { 0 } else { 1 })
 	} 'dotnet publish Alexander.ProxyServer.csproj -c Release -r linux-x64 --self-contained false -p:CloudHost=lambda   (then zip the folder)' -Go:$Go
 	Invoke-Step 'make the function''s role' { aws iam create-role --role-name $role --assume-role-policy-document "file://$trust" --output none } "aws iam create-role --role-name $role --assume-role-policy-document file://trust.json" -Go:$Go

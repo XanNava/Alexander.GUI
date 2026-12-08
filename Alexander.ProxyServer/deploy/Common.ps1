@@ -238,6 +238,32 @@ function New-RelayBuildContext {
 	$context
 }
 
+# A zip that Lambda (Linux) can unpack. Windows PowerShell 5.1's own zip writer puts backslashes in the entry names ("wwwroot\app.js" would
+# become one file with that odd name, and the relay would lose its phone app) and no Unix permissions. Here the names use forward
+# slashes, and the Unix mode (rw-r--r--, rwxr-xr-x for the program) goes in the high 16 bits of the external attributes.
+function New-LambdaZip([string]$Folder, [string]$ZipPath) {
+	Add-Type -AssemblyName System.IO.Compression
+	Add-Type -AssemblyName System.IO.Compression.FileSystem
+	$root = (Resolve-Path $Folder).Path.TrimEnd('\')
+
+	if (Test-Path $ZipPath) {
+		Remove-Item $ZipPath -Force
+	}
+
+	$archive = [IO.Compression.ZipFile]::Open($ZipPath, [IO.Compression.ZipArchiveMode]::Create)
+
+	try {
+		foreach ($file in Get-ChildItem $root -Recurse -File) {
+			$name = $file.FullName.Substring($root.Length + 1).Replace('\', '/')
+			$entry = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $file.FullName, $name, [IO.Compression.CompressionLevel]::Optimal)
+			$entry.ExternalAttributes = $(if ($file.Name -eq 'Alexander.ProxyServer') { 0x81ED0000 } else { 0x81A40000 })
+		}
+	}
+	finally {
+		$archive.Dispose()
+	}
+}
+
 # After a deploy: wait for /healthz, then hand the new target to Alexander (its keys, protected for this Windows user).
 function Complete-RelayDeploy([string]$Name, [string]$Kind, [string]$Url, $KeySet, $Limits) {
 	Write-Host ''

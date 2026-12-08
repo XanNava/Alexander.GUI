@@ -146,8 +146,8 @@ cloud deploy to test: the scripts' dry run is the test.
 
 ## Known limits (read before relying on it)
 
-- Tested only locally. The three deploy scripts have never been run against a real account; the IBM free-tier numbers and AWS's `dotnet10` runtime
-  were not confirmed.
+- Tested only locally. The three deploy scripts have never been run against a real account; the IBM free-tier numbers were not confirmed. For AWS, the Lambda
+  build compiles and its zip was checked locally, and AWS's runtime list has `dotnet10`, but no Lambda has run the relay yet. Walkthrough: [`docs\AWS-Setup.md`](docs/AWS-Setup.md).
 - A command in flight when a relay goes over is lost (the phone sees a timeout and can send it again).
 - State is plaintext to the host. Do not put anything on a channel you would not give the host.
 - The pairing code travels by paste. It holds the phone key and the signing secret.
