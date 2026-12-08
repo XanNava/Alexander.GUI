@@ -1,0 +1,337 @@
+# Smoke test for Alexander.ProxyServer - runs the built relay on 127.0.0.1 with made-up keys and checks it end to end.
+# Nothing leaves this machine: no cloud, no real key, no AI. Build the server to a scratch folder first:
+#   dotnet build Alexander.ProxyServer -c Release -p:OutDir=<scratch>\relay-out\
+#   .\Alexander.ProxyServer\tests\Smoke.ps1 -Out <scratch>\relay-out
+param(
+	[Parameter(Mandatory)] [string]$Out,
+	[int]$Port = 47931
+)
+
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\deploy\Common.ps1')
+Add-Type -AssemblyName System.Net.Http
+
+$script:pass = 0
+$script:fail = 0
+$base = "http://127.0.0.1:$Port"
+$http = New-Object System.Net.Http.HttpClient
+$http.Timeout = [TimeSpan]::FromSeconds(40)
+
+function Check([string]$Name, [bool]$Ok, [string]$Detail = '') {
+	if ($Ok) { $script:pass++; Write-Host "  ok   $Name" }
+	else { $script:fail++; Write-Host "  FAIL $Name  $Detail" -ForegroundColor Red }
+}
+
+# One request: returns Status, Body (text), Headers (name -> value).
+function Call([string]$Method, [string]$Path, [string]$Key = '', $Body = $null, [hashtable]$Headers = @{}) {
+	$request = New-Object System.Net.Http.HttpRequestMessage ([System.Net.Http.HttpMethod]::new($Method), "$base$Path")
+
+	if ($Key) { $request.Headers.TryAddWithoutValidation('Authorization', "Bearer $Key") | Out-Null }
+	foreach ($name in $Headers.Keys) { $request.Headers.TryAddWithoutValidation($name, $Headers[$name]) | Out-Null }
+
+	if ($null -ne $Body) {
+		$text = if ($Body -is [string]) { $Body } else { ConvertTo-Json -InputObject $Body -Depth 6 -Compress }
+		$request.Content = New-Object System.Net.Http.StringContent ($text, [Text.Encoding]::UTF8, 'application/json')
+	}
+
+	$response = $http.SendAsync($request).GetAwaiter().GetResult()
+	$text = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+	$map = @{}
+	foreach ($pair in $response.Headers) { $map[$pair.Key] = ($pair.Value -join ',') }
+	foreach ($pair in $response.Content.Headers) { $map[$pair.Key] = ($pair.Value -join ',') }
+	$json = $null
+	try { if ($text) { $json = ConvertFrom-Json $text } } catch { }
+	[pscustomobject]@{ Status = [int]$response.StatusCode; Body = $text; Headers = $map; Json = $json }
+}
+
+# A copy of a hashtable with some entries replaced.
+function With([hashtable]$Base, [hashtable]$Over) {
+	$copy = $Base.Clone()
+	foreach ($name in $Over.Keys) { $copy[$name] = $Over[$name] }
+	$copy
+}
+
+function Start-Relay([hashtable]$Settings, [string]$LogFile) {
+	$start = New-Object System.Diagnostics.ProcessStartInfo
+	$start.FileName = 'dotnet'
+	$start.Arguments = "`"$(Join-Path $Out 'Alexander.ProxyServer.dll')`""
+	$start.UseShellExecute = $false
+	$start.RedirectStandardOutput = $true
+	$start.RedirectStandardError = $true
+	$start.CreateNoWindow = $true
+	$start.EnvironmentVariables['ASPNETCORE_URLS'] = $base
+	$start.EnvironmentVariables['DOTNET_NOLOGO'] = '1'
+	foreach ($name in $Settings.Keys) { $start.EnvironmentVariables[$name] = [string]$Settings[$name] }
+	$process = [System.Diagnostics.Process]::Start($start)
+	$script:logText = New-Object System.Text.StringBuilder
+	$null = Register-ObjectEvent -InputObject $process -EventName OutputDataReceived -Action { if ($EventArgs.Data) { [void]$Event.MessageData.AppendLine($EventArgs.Data) } } -MessageData $script:logText
+	$process.BeginOutputReadLine()
+
+	for ($i = 0; $i -lt 40; $i++) {
+		try { if ((Call 'GET' '/healthz').Status -eq 200) { return $process } } catch { Start-Sleep -Milliseconds 250 }
+	}
+
+	throw 'the relay did not start'
+}
+
+function Stop-Relay($Process) {
+	if ($Process -and -not $Process.HasExited) { $Process.Kill(); $Process.WaitForExit() }
+	Get-EventSubscriber | Unregister-Event -ErrorAction SilentlyContinue
+}
+
+# --- keys: made-up, hashes only go to the relay ----------------------------------------------------------------------
+$set = New-RelayKeySet 'smoke'
+$readOnly = New-RelayKey 'guest' @('read')
+$revoked = New-RelayKey 'revoked' @('read', 'command')
+$expired = New-RelayKey 'expired' @('read')
+$expired.Expires = '2020-01-01T00:00:00Z'
+$records = @($set.Agent, $set.Admin, $set.Phone, $readOnly, $revoked, $expired) | ForEach-Object {
+	$r = [ordered]@{ id = $_.Id; label = $_.Label; scopes = @($_.Scopes); hash = $_.Hash }
+	if ($_.Expires) { $r.expires = $_.Expires }
+	[pscustomobject]$r
+}
+$keysJson = ConvertTo-Json -InputObject @($records) -Compress
+$agent = $set.Agent.Key; $admin = $set.Admin.Key; $phone = $set.Phone.Key
+
+# =====================================================================================================================
+Write-Host "`n== keys, scopes, state, commands =="
+$relay = Start-Relay @{
+	'Relay__KeysJson' = $keysJson; 'Relay__Name' = 'smoke'; 'Relay__MaxWaitSeconds' = '6'
+	'Relay__AllowedOrigins' = 'https://other.example'; 'Relay__Peers' = 'https://next.example'
+	'Relay__Limits__RequestsPerPeriod' = '100000'
+}
+
+try {
+	$r = Call 'GET' '/healthz'
+	Check 'healthz open, says ok' ($r.Status -eq 200 -and $r.Body -eq 'ok')
+
+	$r = Call 'GET' '/v1/status'
+	Check 'no key: 401' ($r.Status -eq 401)
+	Check '401 says nothing about why' ($r.Body -eq '{"error":"unauthorized"}')
+
+	$r = Call 'GET' '/v1/status' 'alxr_zzzzzzzz_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+	Check 'unknown key: 401' ($r.Status -eq 401)
+
+	$wrong = $phone.Substring(0, $phone.Length - 3) + 'AAA'
+	$r = Call 'GET' '/v1/status' $wrong
+	Check 'right id, wrong secret: 401' ($r.Status -eq 401)
+
+	$r = Call 'GET' '/v1/status' $expired.Key
+	Check 'expired key: 401' ($r.Status -eq 401)
+
+	$r = Call 'GET' '/v1/status' $phone
+	Check 'phone key: status 200' ($r.Status -eq 200 -and $r.Json.name -eq 'smoke')
+	Check 'status: agent not seen yet' ($r.Json.agent.online -eq $false)
+	Check 'status: limit ok, peers listed' ($r.Json.limit.level -eq 'ok' -and $r.Json.next[0] -eq 'https://next.example')
+	Check 'limit headers on every answer' ($r.Headers['X-Alexander-Limit'] -eq 'ok' -and $r.Headers['X-Alexander-Reset'])
+
+	# state
+	$r = Call 'PUT' '/v1/state/projects' $phone '{"a":1}'
+	Check 'phone key may not push state (403)' ($r.Status -eq 403)
+	$r = Call 'PUT' '/v1/state/projects' $agent '{"projects":[{"id":"p1","name":"One"}]}'
+	Check 'agent pushes state (200, changed)' ($r.Status -eq 200 -and $r.Json.changed -eq $true -and $r.Json.version -eq 1)
+	$r = Call 'PUT' '/v1/state/projects' $agent '{"projects":[{"id":"p1","name":"One"}]}'
+	Check 'same state again: version stays, changed false' ($r.Status -eq 200 -and $r.Json.changed -eq $false -and $r.Json.version -eq 1)
+	$r = Call 'PUT' '/v1/state/Bad_Name' $agent '{"a":1}'
+	Check 'bad channel name: 400' ($r.Status -eq 400)
+	$r = Call 'PUT' '/v1/state/runs' $agent 'not json'
+	Check 'state that is not JSON: 400' ($r.Status -eq 400)
+	$r = Call 'PUT' '/v1/state/runs' $agent ('{"x":"' + ('a' * 250000) + '"}')
+	Check 'state over 200 KB refused' ($r.Status -in 400, 413)
+
+	$r = Call 'GET' '/v1/state/projects' $phone
+	Check 'phone reads state' ($r.Status -eq 200 -and $r.Json.version -eq 1 -and $r.Json.data.projects[0].name -eq 'One')
+	$r = Call 'GET' '/v1/state/projects?since=1' $phone
+	Check 'since=current: 204 nothing new' ($r.Status -eq 204)
+	$r = Call 'GET' '/v1/state/nothing-yet' $phone
+	Check 'a channel the PC has not sent: 404' ($r.Status -eq 404)
+	$r = Call 'GET' '/v1/state/projects' $agent
+	Check 'agent key may read too' ($r.Status -eq 200)
+	$r = Call 'GET' '/v1/status' $phone
+	Check 'status.channels lists the version' ($r.Json.channels.projects -eq 1)
+
+	# long poll wakes on a push
+	$job = Start-Job { param($u, $k) Add-Type -AssemblyName System.Net.Http; $c = New-Object System.Net.Http.HttpClient; $q = New-Object System.Net.Http.HttpRequestMessage ([System.Net.Http.HttpMethod]::Get, $u); $q.Headers.TryAddWithoutValidation('Authorization', "Bearer $k") | Out-Null; $s = [Diagnostics.Stopwatch]::StartNew(); $a = $c.SendAsync($q).GetAwaiter().GetResult(); [pscustomobject]@{ Status = [int]$a.StatusCode; Ms = $s.ElapsedMilliseconds; Body = $a.Content.ReadAsStringAsync().GetAwaiter().GetResult() } } -ArgumentList "$base/v1/state/projects?since=1&wait=5", $phone
+	Start-Sleep -Milliseconds 800
+	$null = Call 'PUT' '/v1/state/projects' $agent '{"projects":[{"id":"p1","name":"Two"}]}'
+	$waited = Receive-Job $job -Wait; Remove-Job $job
+	Check 'long poll returns when state changes' ($waited.Status -eq 200 -and $waited.Ms -lt 4000 -and $waited.Body -match 'Two') "($($waited.Status), $($waited.Ms) ms)"
+	$s = [Diagnostics.Stopwatch]::StartNew()
+	$r = Call 'GET' '/v1/state/projects?since=2&wait=2' $phone
+	Check 'long poll with nothing new: 204 after the wait' ($r.Status -eq 204 -and $s.ElapsedMilliseconds -ge 1800) "($($r.Status), $($s.ElapsedMilliseconds) ms)"
+
+	# commands
+	$cmd = @{ method = 'POST'; path = '/v1/runs'; query = ''; body = '{"worker":"w1"}'; nonce = 'nonce-0001-aaaa'; ts = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); sig = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' }
+	$r = Call 'POST' '/v1/commands' $readOnly.Key $cmd
+	Check 'read-only key may not queue commands (403)' ($r.Status -eq 403)
+	$r = Call 'POST' '/v1/commands' $agent $cmd
+	Check 'agent key may not queue commands (403)' ($r.Status -eq 403)
+	$r = Call 'POST' '/v1/commands' $phone $cmd
+	Check 'phone queues a command (202)' ($r.Status -eq 202 -and $r.Json.id.Length -eq 16)
+	$id = $r.Json.id
+	$r = Call 'POST' '/v1/commands' $phone $cmd
+	Check 'same nonce again: same command, not queued twice' ($r.Status -eq 200 -and $r.Json.duplicate -eq $true -and $r.Json.id -eq $id)
+
+	foreach ($bad in @(
+		@{ n = 'bad method'; v = (With $cmd @{ method = 'TRACE'; nonce = 'nonce-bad-0001' }) },
+		@{ n = 'path with ..'; v = (With $cmd @{ path = '/v1/../admin'; nonce = 'nonce-bad-0002' }) },
+		@{ n = 'path outside /v1'; v = (With $cmd @{ path = '/etc/passwd'; nonce = 'nonce-bad-0003' }) },
+		@{ n = 'short nonce'; v = (With $cmd @{ nonce = 'x' }) },
+		@{ n = 'time a week off'; v = (With $cmd @{ ts = ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - 700000); nonce = 'nonce-bad-0004' }) },
+		@{ n = 'body too big'; v = (With $cmd @{ body = ('x' * 70000); nonce = 'nonce-bad-0005' }) })) {
+		$r = Call 'POST' '/v1/commands' $phone $bad.v
+		Check "command refused: $($bad.n)" ($r.Status -eq 400) "($($r.Status))"
+	}
+
+	$r = Call 'GET' "/v1/commands/$id" $phone
+	Check 'phone sees the command pending' ($r.Status -eq 200 -and $r.Json.state -eq 'pending')
+	$r = Call 'GET' "/v1/commands/$id" $readOnly.Key
+	Check 'another key can not see it' ($r.Status -eq 404)
+
+	$r = Call 'GET' '/v1/agent/next?wait=0' $phone
+	Check 'phone key may not take commands (403)' ($r.Status -eq 403)
+	$r = Call 'GET' '/v1/agent/next?wait=0&max=3' $agent
+	Check 'agent takes the command' ($r.Status -eq 200 -and @($r.Json.commands).Count -eq 1 -and $r.Json.commands[0].id -eq $id -and $r.Json.commands[0].path -eq '/v1/runs')
+	Check 'agent is told how often to come by' ($r.Json.pollHintMs -eq 0) "(phone just looked: $($r.Json.pollHintMs))"
+	$r = Call 'GET' '/v1/agent/next?wait=0' $agent
+	Check 'a command is handed over once' (@($r.Json.commands).Count -eq 0)
+	$r = Call 'GET' "/v1/commands/$id" $phone
+	Check 'phone sees it taken' ($r.Json.state -eq 'taken')
+
+	$r = Call 'POST' '/v1/agent/result/ffffffffffffffff' $agent '{"status":200,"result":{}}'
+	Check 'result for an unknown command: 404' ($r.Status -eq 404)
+	$job = Start-Job { param($u, $k) Add-Type -AssemblyName System.Net.Http; $c = New-Object System.Net.Http.HttpClient; $q = New-Object System.Net.Http.HttpRequestMessage ([System.Net.Http.HttpMethod]::Get, $u); $q.Headers.TryAddWithoutValidation('Authorization', "Bearer $k") | Out-Null; $a = $c.SendAsync($q).GetAwaiter().GetResult(); $a.Content.ReadAsStringAsync().GetAwaiter().GetResult() } -ArgumentList "$base/v1/commands/${id}?wait=5", $phone
+	Start-Sleep -Milliseconds 700
+	$r = Call 'POST' "/v1/agent/result/$id" $agent '{"status":202,"result":{"started":true,"run":"r9"}}'
+	Check 'agent gives the result (204)' ($r.Status -eq 204)
+	$answer = Receive-Job $job -Wait; Remove-Job $job
+	Check 'phone waiting on the command gets the result' ($answer -match '"state":"done"' -and $answer -match '"started":true' -and $answer -match '"status":202') $answer
+	$r = Call 'POST' "/v1/agent/result/$id" $agent '{"status":200,"result":{}}'
+	Check 'a second result for the same command: 404' ($r.Status -eq 404)
+
+	# status after the agent came by
+	$r = Call 'GET' '/v1/status' $phone
+	Check 'status: agent online now' ($r.Json.agent.online -eq $true)
+
+	# handoff, revoked, seed
+	$r = Call 'PUT' '/v1/agent/handoff' $agent '{"to":["https://new.example/","javascript:alert(1)"],"reason":"near limit"}'
+	Check 'handoff set (only real https addresses kept)' ($r.Status -eq 200 -and @($r.Json.to).Count -eq 1 -and $r.Json.to[0] -eq 'https://new.example')
+	$r = Call 'GET' '/v1/status' $phone
+	Check 'status shows the handoff' ($r.Json.handoff.to[0] -eq 'https://new.example')
+	$r = Call 'GET' '/v1/status' $revoked.Key
+	Check 'before revoking, the key works' ($r.Status -eq 200)
+	$r = Call 'PUT' '/v1/agent/revoked' $agent (ConvertTo-Json @{ ids = @($revoked.Id) } -Compress)
+	Check 'agent sends the revoked list' ($r.Status -eq 200 -and $r.Json.count -eq 1)
+	$r = Call 'GET' '/v1/status' $revoked.Key
+	Check 'a revoked key stops working at once' ($r.Status -eq 401)
+	$r = Call 'PUT' '/v1/agent/revoked' $phone '{"ids":[]}'
+	Check 'phone key may not change the revoked list' ($r.Status -eq 403)
+
+	# admin
+	$r = Call 'GET' '/v1/logs?n=500' $phone
+	Check 'phone key may not read the log (403)' ($r.Status -eq 403)
+	$r = Call 'GET' '/v1/logs?n=500' $admin
+	Check 'admin reads the log' ($r.Status -eq 200 -and @($r.Json.entries).Count -gt 10)
+	Check 'log has routes, no paths with ids' (-not ($r.Body -match $id) -and $r.Body -match '/v1/commands/:id')
+	Check 'log has masked addresses' ($r.Body -match '"ip":"127\.0\.x\.x"')
+	foreach ($secret in $agent, $admin, $phone, $readOnly.Key) { Check 'log has no key text' (-not $r.Body.Contains($secret)) }
+	$r = Call 'GET' '/v1/keys' $admin
+	Check 'admin lists keys: ids, labels, scopes, no hashes' ($r.Status -eq 200 -and @($r.Json.keys).Count -eq 6 -and -not ($r.Body -match 'hash') -and ($r.Json.keys | Where-Object { $_.id -eq $revoked.Id }).revoked -eq $true)
+
+	# CORS and static
+	$r = Call 'GET' '/v1/status' $phone -Headers @{ Origin = 'https://other.example' }
+	Check 'CORS: listed origin allowed' ($r.Headers['Access-Control-Allow-Origin'] -eq 'https://other.example' -and $r.Headers['Access-Control-Expose-Headers'] -match 'X-Alexander-Next')
+	$r = Call 'GET' '/v1/status' $phone -Headers @{ Origin = 'https://evil.example' }
+	Check 'CORS: other origin gets no allow header' (-not $r.Headers.ContainsKey('Access-Control-Allow-Origin'))
+	$r = Call 'OPTIONS' '/v1/commands' '' $null @{ Origin = 'https://other.example'; 'Access-Control-Request-Method' = 'POST' }
+	Check 'CORS: preflight from a listed origin: 204 + methods' ($r.Status -eq 204 -and $r.Headers['Access-Control-Allow-Headers'] -match 'authorization')
+	$r = Call 'OPTIONS' '/v1/commands' '' $null @{ Origin = 'https://evil.example'; 'Access-Control-Request-Method' = 'POST' }
+	Check 'CORS: preflight from another origin: 403' ($r.Status -eq 403)
+
+	$r = Call 'GET' '/relay.json'
+	Check 'relay.json open' ($r.Status -eq 200 -and $r.Json.relay -eq $true -and $r.Json.name -eq 'smoke')
+	$r = Call 'GET' '/'
+	Check 'the phone app is served (index.html)' ($r.Status -eq 200 -and $r.Body -match '<title>Alexander</title>')
+	Check 'with a strict CSP naming the allowed origin' ($r.Headers['Content-Security-Policy'] -match "default-src 'none'" -and $r.Headers['Content-Security-Policy'] -match 'connect-src ''self'' https://other.example')
+	Check 'and nosniff / no-referrer' ($r.Headers['X-Content-Type-Options'] -eq 'nosniff' -and $r.Headers['Referrer-Policy'] -eq 'no-referrer')
+	$r = Call 'GET' '/appsettings.json'
+	Check 'program files are not served' ($r.Status -eq 404)
+	$r = Call 'GET' '/v1/nothing' $phone
+	Check 'unknown API route: JSON 404' ($r.Status -eq 404)
+
+	# lock-out after wrong keys
+	for ($i = 0; $i -lt 14; $i++) { $null = Call 'GET' '/v1/status' ('alxr_wrongkey_' + ('B' * 43)) }
+	$r = Call 'GET' '/v1/status' $phone
+	Check 'after many wrong keys the address is locked out (429, even for a good key)' ($r.Status -eq 429 -and $r.Headers['Retry-After']) "($($r.Status))"
+	$r = Call 'GET' '/healthz'
+	Check 'healthz still answers' ($r.Status -eq 200)
+	Check 'the console log has JSON lines and no key text' ($script:logText.ToString() -match '"route":"/v1/status"' -and -not $script:logText.ToString().Contains($phone) -and -not $script:logText.ToString().Contains($agent))
+}
+finally {
+	Stop-Relay $relay
+}
+
+# =====================================================================================================================
+Write-Host "`n== limits: near, over, what is still answered =="
+$relay = Start-Relay @{
+	'Relay__KeysJson' = $keysJson; 'Relay__Name' = 'limited'; 'Relay__Peers' = 'https://next.example,https://third.example'
+	'Relay__Limits__RequestsPerPeriod' = '40'; 'Relay__Period' = 'day'; 'Relay__MaxWaitSeconds' = '0'
+}
+
+try {
+	$levels = @()
+	$last = $null
+
+	for ($i = 1; $i -le 40; $i++) {
+		$r = Call 'GET' '/v1/status' $phone
+		$levels += $r.Headers['X-Alexander-Limit']
+		$last = $r
+		if ($r.Status -eq 429 -and $i -gt 30) { break }
+	}
+
+	$firstNear = [Array]::IndexOf($levels, 'near') + 1
+	$firstOver = [Array]::IndexOf($levels, 'over') + 1
+	Check 'level goes ok -> near at 80% (request 33)' ($levels[0] -eq 'ok' -and $firstNear -ge 31 -and $firstNear -le 35) "(first near at request $firstNear)"
+	Check 'level goes over at 95% (request ~38)' ($firstOver -ge 36 -and $firstOver -le 40) "(first over at request $firstOver)"
+	Check 'status still answers when over (it says so)' ($last.Status -eq 200 -and $last.Json.limit.level -eq 'over' -and $last.Json.limit.worst -eq 'requests')
+
+	$r = Call 'GET' '/v1/state/projects' $phone
+	Check 'over: data is refused with 429' ($r.Status -eq 429)
+	Check '429 names the next targets and when to come back' ($r.Json.next.Count -eq 2 -and $r.Json.next[0] -eq 'https://next.example' -and $r.Json.resetAt -and $r.Headers['Retry-After'])
+	Check 'headers name the next targets' ($r.Headers['X-Alexander-Next'] -eq 'https://next.example,https://third.example' -and $r.Headers['X-Alexander-Limit'] -eq 'over')
+	$r = Call 'GET' '/'
+	Check 'over: the app files are refused too' ($r.Status -eq 429)
+	$r = Call 'PUT' '/v1/agent/handoff' $agent '{"to":["https://next.example"]}'
+	Check 'over: the agent can still say where to go' ($r.Status -eq 200)
+	$r = Call 'GET' '/healthz'
+	Check 'over: healthz still answers' ($r.Status -eq 200)
+
+	# the PC reseeds a period it remembers
+	$period = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd')
+	$r = Call 'POST' '/v1/agent/seed' $agent (ConvertTo-Json @{ period = '2001-01-01'; requests = 1 } -Compress)
+	Check 'a seed for another period is ignored' ($r.Status -eq 200 -and $r.Json.applied -eq $false)
+	$r = Call 'POST' '/v1/agent/seed' $agent (ConvertTo-Json @{ period = $period; requests = 3 } -Compress)
+	Check 'a seed for this period is taken (never lowers a count)' ($r.Status -eq 200 -and $r.Json.applied -eq $true)
+	$r = Call 'GET' '/v1/status' $admin
+	Check 'usage was not lowered by the seed' ($r.Json.limit.meters[0].used -ge 38) "(used $($r.Json.limit.meters[0].used))"
+}
+finally {
+	Stop-Relay $relay
+}
+
+# =====================================================================================================================
+Write-Host "`n== no keys configured =="
+$relay = Start-Relay @{ 'Relay__Name' = 'nokeys' }
+
+try {
+	$r = Call 'GET' '/v1/status' $phone
+	Check 'with no keys every request is refused' ($r.Status -eq 401)
+	Check 'and the log says why' ($script:logText.ToString() -match 'no keys are configured')
+}
+finally {
+	Stop-Relay $relay
+}
+
+Write-Host ("`n{0} passed, {1} failed." -f $script:pass, $script:fail)
+
+if ($script:fail -gt 0) { exit 1 }
