@@ -60,6 +60,7 @@ Write-Host ("  The relay will stop itself at: {0:N0} requests, {1:N0} bytes sent
 $keys = New-RelayKeySet $Name
 $envText = (Get-RelayEnv $Name $keys $limits $Peer @{ Relay__MaxWaitSeconds = 25; Relay__IdlePollSeconds = 120 }).GetEnumerator() | ForEach-Object { "{0}={1}" -f $_.Key, $_.Value }
 $envFile = Join-Path ([IO.Path]::GetTempPath()) "alexander-relay-$Name.env"
+$envShown = $envFile
 $context = $null
 
 try {
@@ -75,7 +76,7 @@ try {
 	}
 	else {
 		$context = '<a temp folder holding the Dockerfile + the relay source>'
-		$envFile = "<temp>\alexander-relay-$Name.env"
+		$envShown = "<temp>\alexander-relay-$Name.env"
 	}
 
 	Write-Host ''
@@ -87,7 +88,7 @@ try {
 		ibmcloud ce configmap get --name "$Name-env" *> $null
 
 		if ($LASTEXITCODE -eq 0) { ibmcloud ce configmap update --name "$Name-env" --from-env-file $envFile } else { ibmcloud ce configmap create --name "$Name-env" --from-env-file $envFile }
-	} "ibmcloud ce configmap create --name $Name-env --from-env-file $envFile" -Go:$Go
+	} "ibmcloud ce configmap create --name $Name-env --from-env-file $envShown" -Go:$Go
 
 	# One instance only: the relay keeps its state in memory, so two instances would each hold half of it.
 	$shared = @('--build-source', $context, '--build-strategy', 'dockerfile', '--port', '8080', '--min-scale', '0', '--max-scale', '1', '--cpu', '0.25', '--memory', '0.5G', '--concurrency', '100', '--env-from-configmap', "$Name-env")
