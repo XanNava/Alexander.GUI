@@ -177,3 +177,78 @@ function Get-RelaySourceRoot {
 function Get-RelayVersion {
 	'1.0.0'
 }
+
+# What the relay's own meter stops at, per cloud: deliberately below the free tier, as I last understood it. These numbers are NOT
+# confirmed against each provider's current page (IBM's pricing page gave no numbers when I looked): check the free-tier page of
+# your provider and pass your own with -Requests / -BytesOut / -CpuSeconds / -AwakeSeconds. A 0 means "not counted".
+function Resolve-RelayLimits([string]$Kind, [long]$Requests, [long]$BytesOut, [long]$CpuSeconds, [long]$AwakeSeconds) {
+	$default = switch ($Kind) {
+		'ibm' { @{ requests = 60000; bytesOut = 4000000000; cpuSeconds = 50000; awakeSeconds = 250000 } }
+		'azure' { @{ requests = 1500000; bytesOut = 5000000000; cpuSeconds = 100000; awakeSeconds = 500000 } }
+		'aws' { @{ requests = 800000; bytesOut = 5000000000; cpuSeconds = 100000; awakeSeconds = 500000 } }
+		default { @{ requests = 0; bytesOut = 0; cpuSeconds = 0; awakeSeconds = 0 } }
+	}
+
+	[ordered]@{
+		requests     = if ($Requests -ge 0) { $Requests } else { $default.requests }
+		bytesOut     = if ($BytesOut -ge 0) { $BytesOut } else { $default.bytesOut }
+		cpuSeconds   = if ($CpuSeconds -ge 0) { $CpuSeconds } else { $default.cpuSeconds }
+		awakeSeconds = if ($AwakeSeconds -ge 0) { $AwakeSeconds } else { $default.awakeSeconds }
+	}
+}
+
+# The relay's settings as environment variables. Nothing secret: the keys go in as hashes, as base64 so no CLI can mangle the quotes.
+function Get-RelayEnv([string]$Name, $KeySet, $Limits, [string[]]$Peers, [hashtable]$Extra = @{}) {
+	$result = [ordered]@{
+		Relay__Name                       = $Name
+		Relay__KeysJson                   = ConvertTo-Base64Url ([Text.Encoding]::UTF8.GetBytes($KeySet.KeysJson))
+		Relay__TrustProxy                 = 'true'
+		Relay__Period                     = 'month'
+		Relay__LogToConsole               = 'true'
+		Relay__Limits__RequestsPerPeriod  = [string][long]$Limits.requests
+		Relay__Limits__BytesOutPerPeriod  = [string][long]$Limits.bytesOut
+		Relay__Limits__CpuSecondsPerPeriod = [string][long]$Limits.cpuSeconds
+		Relay__Limits__AwakeSecondsPerPeriod = [string][long]$Limits.awakeSeconds
+	}
+
+	$list = (@($Peers) | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('/') }) -join ','
+
+	if ($list) {
+		# Other relays: where phones are sent when this one is near a limit, and the pages that may call this one (so a phone that
+		# loaded its page from another relay can still use this one).
+		$result.Relay__Peers = $list
+		$result.Relay__AllowedOrigins = $list
+	}
+
+	foreach ($key in $Extra.Keys) {
+		$result[$key] = [string]$Extra[$key]
+	}
+
+	$result
+}
+
+# A folder with the Dockerfile at its root and just what the image needs (no bin, obj, tests): what Code Engine and Container Apps build from.
+function New-RelayBuildContext {
+	$root = Get-RelaySourceRoot
+	$context = Join-Path ([IO.Path]::GetTempPath()) ('alexander-relay-build-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+	New-Item -ItemType Directory -Force $context | Out-Null
+	robocopy (Join-Path $root 'Alexander.ProxyServer') (Join-Path $context 'Alexander.ProxyServer') /E /XD bin obj tests deploy /NFL /NDL /NJH /NJS /NP | Out-Null
+	robocopy (Join-Path $root 'Alexander.UI.Mobile\web') (Join-Path $context 'Alexander.UI.Mobile\web') /E /NFL /NDL /NJH /NJS /NP | Out-Null
+	Copy-Item (Join-Path $root 'Alexander.ProxyServer\Dockerfile') (Join-Path $context 'Dockerfile')
+	$context
+}
+
+# After a deploy: wait for /healthz, then hand the new target to Alexander (its keys, protected for this Windows user).
+function Complete-RelayDeploy([string]$Name, [string]$Kind, [string]$Url, $KeySet, $Limits) {
+	Write-Host ''
+	Write-Host "  Waiting for $Url to answer ..."
+
+	if (-not (Wait-RelayHealthy $Url 240)) {
+		throw "The relay at $Url did not answer /healthz in four minutes. Its keys were NOT saved (they are in memory only); look at the cloud's logs, then run this script again."
+	}
+
+	$file = Write-RelayInbox $Name $Kind $Url $KeySet $Limits
+	Write-Host "  Up. The keys were protected for this Windows user and handed to Alexander: $file" -ForegroundColor Green
+	Write-Host '  Alexander picks the file up by itself (Relay panel). Then: turn Relay on there, "Copy pairing code", paste it into the phone app at the relay address.'
+	Write-Host "  Phone app: $Url/"
+}
