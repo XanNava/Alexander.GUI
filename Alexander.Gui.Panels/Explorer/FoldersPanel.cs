@@ -350,6 +350,15 @@ public sealed partial class FoldersPanel : PanelLogic {
 		// New rows (scrolling, opening a folder) come with the tree's own arrow: hidden again, and the
 		// row arrows brought in step. Does nothing - and so lays nothing out - once they are.
 		tree.LayoutUpdated += (_, _) => QueueArrows();
+
+		// The panel is disabled while it loads (and while the GUI builds it), so the rows made in that
+		// time start out in their disabled look - dimmed - and keep it until the pointer first touches
+		// them. Enabled again: each row is told its look once more.
+		Host.Input.BlockedChanged += () => {
+			if (!Host.Input.IsBlocked) {
+				View.DispatcherQueue.TryEnqueue(RefreshRowLooks);
+			}
+		};
 		buttons = Part<StackPanel>("Buttons");
 		runRow = Part<Grid>("RunRow");
 		bottom = Part<StackPanel>("Bottom");
@@ -592,6 +601,8 @@ public sealed partial class FoldersPanel : PanelLogic {
 						expandable = node.HasChildren || node.HasUnrealizedChildren,
 						expanded = node.IsExpanded,
 						arrow = (node.Content as TreeEntry)?.ArrowGlyph,
+						enabled = item.IsEnabled,
+						states = StatesOf(item),
 						builtInArrow = BuiltInArrowOf(item) is { } builtIn ? new { width = builtIn.ActualWidth, hitTest = builtIn.IsHitTestVisible, opacity = builtIn.Opacity, visibility = builtIn.Visibility.ToString() } : null,
 						arrowLeft = RowArrowOf(item) is { } own && top is not null ? own.TransformToVisual(top).TransformPoint(new Windows.Foundation.Point(0, 0)).X - bounds.X : (double?)null,
 						x = bounds.X,
@@ -1756,6 +1767,51 @@ public sealed partial class FoldersPanel : PanelLogic {
 
 			HideBuiltInArrows(child);
 		}
+	}
+
+	// Every row there is now is told its look again: Selected for the selected one, Normal for the
+	// rest, and Enabled for the templates that keep that apart from the rest. The pointer does the
+	// same on its first visit to a row - this is that visit, for rows that were made while the panel
+	// was disabled and would stay dim until it came.
+	private void RefreshRowLooks() {
+		if (disposed || Host.Input.IsBlocked) {
+			return;
+		}
+
+		void Walk(DependencyObject parent) {
+			for (var index = 0; index < VisualTreeHelper.GetChildrenCount(parent); index++) {
+				var child = VisualTreeHelper.GetChild(parent, index);
+
+				if (child is TreeViewItem item) {
+					var before = FormatStates(item);
+					VisualStateManager.GoToState(item, item.IsSelected ? "Selected" : "Normal", false);
+					VisualStateManager.GoToState(item, "Enabled", false);
+					trace?.Log($"Row '{(tree.NodeFromContainer(item)?.Content)}' enabled={item.IsEnabled} states {before} -> {FormatStates(item)}");
+					continue;
+				}
+
+				Walk(child);
+			}
+		}
+
+		Walk(tree);
+	}
+
+	// Each state group of a row's template, and the state it is in (the trace shows these).
+	private static Dictionary<string, string?> StatesOf(TreeViewItem item) {
+		var states = new Dictionary<string, string?>();
+
+		if (VisualTreeHelper.GetChildrenCount(item) > 0 && VisualTreeHelper.GetChild(item, 0) is FrameworkElement templateRoot) {
+			foreach (var group in VisualStateManager.GetVisualStateGroups(templateRoot)) {
+				states[group.Name] = group.CurrentState?.Name;
+			}
+		}
+
+		return states;
+	}
+
+	private static string FormatStates(TreeViewItem item) {
+		return string.Join(", ", StatesOf(item).Select(pair => $"{pair.Key}={pair.Value ?? "-"}"));
 	}
 
 	// The arrow the row draws itself (the template's, marked with ArrowTag).
