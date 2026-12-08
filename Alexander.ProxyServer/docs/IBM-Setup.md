@@ -7,17 +7,21 @@ never types a password and never runs until you add `-Go`.
 What you end up with: one small app on **IBM Cloud Code Engine** that scales to zero when nobody is using it. Alexander on your
 PC pushes its state up to it, and your phone reads it from there and sends commands back. Your PC opens no port.
 
-A word on numbers: I could not read IBM's current free allowance from IBM's own pages when I wrote this, so none of the limits below
-are confirmed. Read the pricing page of the Code Engine service in your own IBM console (step 1) before you rely on "free", and
-keep the spending notification of step 7 on.
+A word on numbers: IBM's public pages (checked 2026-12-08; the docs page "Pricing for Code Engine" is dated 2026-01-27) say Code Engine has a
+**free tier** and a **Pay-as-you-go** plan, and that you are billed for vCPU and memory while the app runs, for incoming HTTP calls, **and for
+build time** (the time to build or pull the image counts too). They do **not** print the free-tier amounts: those are on the pricing section of
+the Code Engine page in your own console (<https://cloud.ibm.com/codeengine/overview#pricing>, after you log in). So none of the limits below
+are confirmed. Read that section (step 1) before you rely on "free", and keep the spending notification of step 7 on.
 
 ## 1. Make the account (you, in a browser)
 
 1. Open <https://cloud.ibm.com> and choose **Create an account**.
-2. Give an email address. IBM sends a confirmation mail: follow its link, then fill in your name, country and a password
-   (the password goes to IBM's page, not to Alexander or to me).
-3. IBM asks for a **credit card** when you finish the account. It is for identity checking and for charging anything you use beyond the
-   free allowance. If you would rather not give one, you can stop here: the relay then has to live on Azure or AWS instead (or on
+2. The sign-up page goes through five stages: **Account information** (email + password, or "Sign up with Google" / "Red Hat"), **Verify
+   email** (IBM mails you a code to type in), **Personal information** (name, country), **Account notice** (terms), **Create account**.
+   The password goes to IBM's page, not to Alexander or to me.
+3. IBM asks for a **credit card**. The sign-up page says: "We ask for your credit card to verify your identity. You will not be charged for
+   any usage within the free tier." It also advertises a **200 USD credit for 30 days** on any product. The card is also what pays for anything
+   beyond the free allowance. If you would rather not give one, you can stop here: the relay then has to live on Azure or AWS instead (or on
    whichever host you do have an account with; the other two scripts work the same way).
 4. Once you are in the console, look at what **Code Engine** says about its free usage (search "Code Engine" in the top bar, then
    its pricing / plan page). Write down the monthly allowance of requests, vCPU-seconds and GB-seconds. You will pass them to the
