@@ -21,6 +21,10 @@ namespace Alexander.Gui.Panels.Database;
 //   * Click a bubble to make its table the one the tabs show; double-click to open it in the Table tab;
 //     right-click for Make root, Add its connections, Remove. Root, Expand all, Reset, – + Fit choose
 //     what's in the fan and how big it is. The fan is kept for each database.
+//   * The +/- under a bubble opens it out or shrinks it; a table whose rows have databases of their own (the
+//     Alexander database's Panels and Workers) fans a small bubble for each - the sub graphs, a worker's opening
+//     out into what its steps returned, in the version picked: DatabasePanel.SubGraphs.cs, FanSubGraphs.cs.
+//   * Bubbles never overlap: FanLayout lengthens the lines of a parent whose bubbles would touch.
 public sealed partial class DatabasePanel {
 	private ComboBox fanRoot = null!;
 	private Button fanExpand = null!;
@@ -239,21 +243,27 @@ public sealed partial class DatabasePanel {
 
 	private static float Diameter(double unit) => (float)Math.Clamp(unit * 0.62, 64, 120);
 
-	// The bubbles to place: the fan's tables (each Diameter wide).
-	private List<FanItem> FanItems(List<FanNode> fan, float unit) {
+	// The bubbles to place: the fan's tables (each Diameter wide), then their sub bubbles (smaller: SubDiameter).
+	private List<FanItem> FanItems(List<FanNode> fan, float unit, IReadOnlyList<SubNode> subs) {
 		var radius = Diameter(unit) / 2;
-		return [.. fan.Select(node => new FanItem(node.Table, node.Parent, radius))];
+		List<FanItem> items = [.. fan.Select(node => new FanItem(node.Table, node.Parent, radius))];
+		items.AddRange(subs.Select(sub => new FanItem(sub.Id, sub.Parent, SubDiameter(sub.Kind, unit) / 2)));
+		return items;
 	}
 
 	private void FitFan() {
 		var fan = Fan();
+		var subs = SubNodes(fan);
 		var viewW = Math.Max(200, fanScroll.ActualWidth - 8);
 		var viewH = Math.Max(150, fanScroll.ActualHeight - 8);
 		var stagger = Setting("stagger") != "off";
 		var best = 60.0;
 
-		for (var unit = 260.0; unit >= 60; unit -= 5) {
-			var placed = FanLayout.Compute(FanItems(fan, (float)unit), (float)unit, stagger);
+		// A big graph (many sub bubbles) is tried in bigger steps: every try places all of them.
+		var stepBy = fan.Count + subs.Count > 150 ? 20 : 5;
+
+		for (var unit = 260.0; unit >= 60; unit -= stepBy) {
+			var placed = FanLayout.Compute(FanItems(fan, (float)unit, subs), (float)unit, stagger);
 			var (left, top, right, bottom) = FanLayout.Bounds(placed, 44);
 			best = unit;
 
@@ -289,7 +299,9 @@ public sealed partial class DatabasePanel {
 		updatingFan = false;
 
 		var unit = (float)state.Unit;
-		var placed = FanLayout.Compute(FanItems(fan, unit), unit, Setting("stagger") != "off");
+		var subList = SubNodes(fan);
+		var subs = subList.ToDictionary(sub => sub.Id, StringComparer.OrdinalIgnoreCase);
+		var placed = FanLayout.Compute(FanItems(fan, unit, subList), unit, Setting("stagger") != "off");
 		var diameter = Diameter(unit);
 		var radius = diameter / 2;
 		var (left, top, right, bottom) = FanLayout.Bounds(placed, 44);
@@ -312,6 +324,13 @@ public sealed partial class DatabasePanel {
 		// Lines first (so the bubbles cover their ends): each parent to each child.
 		foreach (var placement in placed.Where(placement => placement.Parent is not null)) {
 			var parent = placement.Parent!;
+
+			// A sub bubble hangs from its bubble on a thin plain line (no reference, so no arrow or name).
+			if (subs.ContainsKey(placement.Table)) {
+				SubEdge(at[parent], at[placement.Table]);
+				continue;
+			}
+
 			var references = Between(parent, placement.Table);
 			Edge(parent, at[parent], placement.Table, at[placement.Table], radius, references, dashed: references.Count == 0, label: true, circles: circles, taken: taken);
 			drawn.Add(Key(parent, placement.Table));
@@ -325,12 +344,21 @@ public sealed partial class DatabasePanel {
 		}
 
 		foreach (var placement in placed) {
-			Bubble(placement, at[placement.Table], diameter, root: placement.Parent is null);
+			if (subs.TryGetValue(placement.Table, out var sub)) {
+				SubBubble(sub, at[placement.Table], SubDiameter(sub.Kind, unit));
+			}
+			else {
+				Bubble(placement, at[placement.Table], diameter, root: placement.Parent is null);
+			}
 		}
 
 		var root = fan[0].Table;
-		fanNote.Text = $"Root: {root}. {placed.Count} of {info.Tables.Count} tables shown. A line is a reference (the arrow ends at the table that's pointed at; the name is the column that points); dashed ones are other references between tables in the fan. "
-			+ "Click a bubble to pick its table, double-click to open it, right-click for more; the + on top makes a new table linked to that bubble (right-click the + to add one that exists already).";
+		fanNote.Text = $"Root: {root}. {fan.Count} of {info.Tables.Count} tables shown. A line is a reference (the arrow ends at the table that's pointed at; the name is the column that points); dashed ones are other references between tables in the fan. "
+			+ "Click a bubble to pick its table, double-click to open it, right-click for more; the + on top makes a new table linked to that bubble (right-click the + to add one that exists already). "
+			+ "The +/– under a bubble opens it out (the tables connected to it, or its sub graphs) or shrinks it back."
+			+ (subs.Count > 0 || fan.Any(node => SubCount(node.Table) > 0)
+				? " The small bubbles are sub graphs: a panel's or a worker's own database (double-click opens it). A worker opens out into what each of its steps returned (red: it failed), a step into its todos and questions, and ◂ v3 ▸ on an open worker picks which version of it is shown."
+				: "");
 	}
 
 	private static string Key(string a, string b) => string.Compare(a, b, StringComparison.OrdinalIgnoreCase) < 0 ? $"{a}|{b}" : $"{b}|{a}";
@@ -490,6 +518,11 @@ public sealed partial class DatabasePanel {
 			e.Handled = true;
 			AddMenu(tableName).ShowAt(plus);
 		};
+
+		// The +/- under it: opens the bubble out (its connected tables, its sub graphs) or shrinks it back.
+		if (TableToggle(tableName) is { } toggle) {
+			AddToggle(centre, diameter, toggle.Glyph, toggle.Text, toggle.Click);
+		}
 	}
 
 	// Makes a table the one the tabs show, without redrawing anything.
@@ -556,6 +589,11 @@ public sealed partial class DatabasePanel {
 		menu.Items.Add(MenuItem("New table linked to it…", () => Do(() => DesignTableAsync(null, table), "Adding the table")));
 		menu.Items.Add(new MenuFlyoutSeparator());
 		menu.Items.Add(MenuItem("Open table", () => Do(() => OpenRowAsync(table, null), "Opening the table")));
+
+		if (TableToggle(table) is { } toggle) {
+			menu.Items.Add(MenuItem(toggle.Glyph == "+" ? "Expand" : "Shrink", toggle.Click));
+		}
+
 		menu.Items.Add(MenuItem("Make root", () => {
 			ResetFan(table);
 			RenderFan();
