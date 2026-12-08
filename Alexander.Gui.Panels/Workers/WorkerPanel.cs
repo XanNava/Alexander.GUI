@@ -750,6 +750,7 @@ public sealed class WorkerPanel : PanelLogic {
 			}
 
 			(mine.LastOutput, mine.LastExitCode, mine.LastRun, mine.Questions, mine.Todos) = (theirs.LastOutput, theirs.LastExitCode, theirs.LastRun, theirs.Questions, theirs.Todos);
+			mine.Downloads = theirs.Downloads;
 			(mine.Thread, mine.PastThreads, mine.ThreadNumber, mine.ThreadStarted, mine.Files) = (theirs.Thread, theirs.PastThreads, theirs.ThreadNumber, theirs.ThreadStarted, theirs.Files);
 
 			// A reply the run sent: gone from the file - gone here too, unless a new one's been typed.
@@ -1695,6 +1696,104 @@ public sealed class WorkerPanel : PanelLogic {
 		Header();
 	}
 
+	// The card's Downloads area: what the AI says you have to download (a ```downloads block), a tick
+	// box each (saved as you tick), the address, an Open button that opens it in the browser - Alexander
+	// downloads nothing itself, you do, from the page it opens - and ✕ to drop one. Hidden when there's none.
+	private void ShowDownloads(FrameworkElement entry, WorkerCommand command) {
+		if (entry.FindName("DownloadRow") is not FrameworkElement row || entry.FindName("DownloadList") is not Panel list) {
+			return;
+		}
+
+		list.Children.Clear();
+
+		if (command.Downloads is not { Count: > 0 } downloads) {
+			row.Visibility = Visibility.Collapsed;
+			return;
+		}
+
+		row.Visibility = Visibility.Visible;
+
+		void Header() {
+			if (entry.FindName("DownloadHeader") is TextBlock header) {
+				header.Text = command.OpenDownloads == 0
+					? $"☑ Downloaded ({downloads.Count})"
+					: $"⬇ To download - {command.OpenDownloads} of {downloads.Count} open";
+			}
+		}
+
+		var stripe = 0;
+
+		foreach (var download in downloads) {
+			var item = new Grid { ColumnSpacing = 4 };
+			item.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+			item.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+			item.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+			var label = new StackPanel { Spacing = 0 };
+			label.Children.Add(new TextBlock { Text = download.Name, TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = download.Done ? 0.55 : 1 });
+			label.Children.Add(new TextBlock { Text = download.Url, TextWrapping = TextWrapping.Wrap, FontSize = 10, Opacity = 0.55, IsTextSelectionEnabled = true });
+
+			var box = new CheckBox { IsChecked = download.Done, MinHeight = 0, Padding = new Thickness(6, 0, 0, 0), Content = label };
+
+			box.Click += (_, _) => {
+				download.Done = box.IsChecked == true;
+				label.Children[0].Opacity = download.Done ? 0.55 : 1;
+				Header();
+				Changed(render: false);
+			};
+
+			var open = new Button { Content = "Open", FontSize = 11, Padding = new Thickness(6, 0, 6, 1), MinWidth = 0, MinHeight = 0, VerticalAlignment = VerticalAlignment.Top };
+			ToolTipService.SetToolTip(open, $"Open this address in your browser: {download.Url}");
+
+			open.Click += (_, _) => {
+				// Only a web page: the address was checked when the answer was read, and again here.
+				if (!Uri.TryCreate(download.Url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) {
+					Host.Report($"Not opened - {download.Url} isn't a web address.", isError: true);
+					return;
+				}
+
+				try {
+					System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+					Append($"    Opened {download.Name}: {uri.AbsoluteUri}");
+				}
+				catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException) {
+					Host.Report($"Couldn't open {download.Url}: {exception.Message}", isError: true);
+				}
+			};
+
+			var remove = new Button { Content = "✕", FontSize = 10, Padding = new Thickness(4, 0, 4, 1), MinWidth = 0, MinHeight = 0, VerticalAlignment = VerticalAlignment.Top };
+			ToolTipService.SetToolTip(remove, "Drop this one from the list");
+
+			remove.Click += (_, _) => {
+				downloads.Remove(download);
+
+				if (downloads.Count == 0) {
+					command.Downloads = null;
+				}
+
+				ShowDownloads(entry, command);
+				Changed(render: false);
+			};
+
+			Grid.SetColumn(open, 1);
+			Grid.SetColumn(remove, 2);
+			item.Children.Add(box);
+			item.Children.Add(open);
+			item.Children.Add(remove);
+
+			list.Children.Add(new Border {
+				Child = item,
+				CornerRadius = new CornerRadius(3),
+				Padding = new Thickness(2, 3, 3, 3),
+				Background = new SolidColorBrush(stripe++ % 2 == 0
+					? Windows.UI.Color.FromArgb(0x30, 0x80, 0x80, 0x80)
+					: Windows.UI.Color.FromArgb(0x14, 0x80, 0x80, 0x80))
+			});
+		}
+
+		Header();
+	}
+
 	// Commands whose answered questions are shown (the toggle), this session.
 	private readonly HashSet<WorkerCommand> showAnswered = new(ReferenceEqualityComparer.Instance);
 
@@ -1781,7 +1880,8 @@ public sealed class WorkerPanel : PanelLogic {
 			var item = earlier[turn];
 			var isAi = item.Role == ThreadEntry.Ai;
 			var (withoutQuestions, _) = WorkerRunner.TakeQuestions(item.Text);
-			var (shown, _) = WorkerRunner.TakeTodos(withoutQuestions);
+			var (withoutDownloads, _) = WorkerRunner.TakeDownloads(withoutQuestions);
+			var (shown, _) = WorkerRunner.TakeTodos(withoutDownloads);
 
 			var card = new Border {
 				CornerRadius = new CornerRadius(3),
@@ -1927,8 +2027,9 @@ public sealed class WorkerPanel : PanelLogic {
 	}
 
 	private void ShowQuestions(FrameworkElement entry, WorkerCommand command) {
-		// The TODO area, the versions and the conversation change with the same answers.
+		// The TODO area, the downloads, the versions and the conversation change with the same answers.
 		ShowTodos(entry, command);
+		ShowDownloads(entry, command);
 		ShowFiles(entry, command);
 		ShowVersions(entry, command);
 		ShowThread(entry, command);
@@ -2450,6 +2551,7 @@ public sealed class WorkerPanel : PanelLogic {
 
 			if (mine.Render() == theirs.Render() && theirs.LastRun is not null && theirs.LastRun != mine.LastRun) {
 				(mine.LastOutput, mine.LastExitCode, mine.LastRun, mine.Questions, mine.Todos) = (theirs.LastOutput, theirs.LastExitCode, theirs.LastRun, theirs.Questions, theirs.Todos);
+				mine.Downloads = theirs.Downloads;
 				(mine.Thread, mine.PastThreads, mine.PendingReply) = (theirs.Thread, theirs.PastThreads, theirs.PendingReply);
 				(mine.ThreadNumber, mine.ThreadStarted) = (theirs.ThreadNumber, theirs.ThreadStarted);
 				(mine.Thread, mine.PendingReply) = (theirs.Thread, theirs.PendingReply);
@@ -2478,6 +2580,7 @@ public sealed class WorkerPanel : PanelLogic {
 
 				if (index < entries.Count) {
 					ShowTodos(entries[index].Entry, mine);
+					ShowDownloads(entries[index].Entry, mine);
 				}
 			}
 		}

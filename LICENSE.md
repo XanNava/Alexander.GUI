@@ -1,6 +1,6 @@
 # Alexander Software License
 
-**License Version 1.0 · Effective 2026-11-27**
+**License Version 1.1 · Effective 2026-12-08**
 
 > ## READ THIS BEFORE YOU USE THE SOFTWARE
 >
@@ -19,6 +19,7 @@
 | **Companies** | Pay for **every person** who uses it. A company with **10 or more employees** pays **$100** per person. |
 | **AI** | **No AI of any kind on this code** (no scanning, no assistants, no training) unless the Licensor grants *you personally* permission. |
 | **Other limits** | No reverse engineering. Not for educational use. |
+| **Source** | Anyone can read it. Licensed users can change it for their own use. Sharing or selling it, changed or not, still needs permission. |
 | **Warranty** | None. No guarantee of any kind, including security. |
 | **Versions** | The Licensor may publish new license versions. Earlier versions of the Software stay covered, for use or viewing. |
 
@@ -66,16 +67,16 @@ this file. **"Software Version"** means any release, tag, commit or snapshot of 
 
 2.1 **License to use.** Subject to this License, and only once Section 3 (or Section 5)
 has been completed, the Licensor grants You a limited, non-exclusive, non-transferable,
-non-sublicensable, revocable license, for the Term, to install and run the Software
+non-sublicensable, revocable license, for the Term, to install, run and modify the Software
 on devices You own or control, for the personal use of one Licensed User (or one
-Covered Person). One license covers one person.
+Covered Person). One license covers one person. A modified copy is still the Software
+and stays subject to this License in full.
 
-2.2 **Viewing.** Anyone may read the Software's published source code, without a
-license, solely to evaluate whether to request one. Licensed Users and Covered Persons
-may also read the source of the Software Versions they use, in connection with that
-use. Viewing gives no other right: not to run, copy (beyond what is technically
-needed to read it), modify or share the Software, and not to use it for educational
-purposes (Section 6.4) or with an AI System (Section 6.1).
+2.2 **Viewing.** Anyone may read, search and study the Software's published source
+code, without a license and for any purpose, except the uses that Section 6.1 (AI
+Systems) and Section 6.4 (education) rule out. Viewing gives no other right: not to
+run, copy (beyond what is technically needed to read it) or share the Software, which
+are governed by Section 2.1 and Section 6.5.
 
 2.3 **Rights reserved.** All rights not expressly granted are reserved by the Licensor.
 No license is implied. Making the source visible does not make the Software open
@@ -209,11 +210,9 @@ student assignments, academic projects, and use as an example to study or learn 
 
 Without the Licensor's written permission, You must not:
 
-- copy the Software, except as needed to install, run and back it up for Your licensed use;
-- modify the Software or create derivative works of it, except through the configuration
-  and extension features the Software provides for that purpose;
+- copy the Software, except as needed to install, run, modify and back it up for Your licensed use;
 - sell, rent, lease, sublicense, distribute, publish, host, or offer the Software as a
-  service;
+  service, whether modified or not;
 - remove or change any license, copyright or other notice;
 - share Your license or any credentials tied to it; or
 - use the Software in breach of any law.
@@ -328,3 +327,5 @@ You may not.
 
 12.5 **Contact.** Questions, license requests and AI Permission requests go to
 [CONTACT EMAIL OR URL].
+
+For the betterment of humanity.

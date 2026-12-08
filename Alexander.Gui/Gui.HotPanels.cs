@@ -771,6 +771,43 @@ internal sealed class HotPanel : UserControl, IPanel, IPanelTools, IPanelClosing
 		outputPane?.Toggle();
 	}
 
+	// The lock beside the gear: its logic's (PanelLogic.IsLocked; the Files panel has one). A logic with none
+	// - or one that throws - has no button.
+	public bool HasLock => Lock() is not null;
+
+	public bool IsLocked => Lock() == true;
+
+	public string LockTip {
+		get {
+			try {
+				return logic?.LockTip ?? "";
+			}
+			catch (Exception exception) when (exception is not OutOfMemoryException) {
+				return "";
+			}
+		}
+	}
+
+	public void ToggleLock() {
+		try {
+			logic?.ToggleLock();
+		}
+		catch (Exception exception) when (exception is not OutOfMemoryException) {
+			Report($"Lock: {exception.Message}", isError: true);
+		}
+
+		RaiseToolsChanged();
+	}
+
+	private bool? Lock() {
+		try {
+			return logic?.IsLocked;
+		}
+		catch (Exception exception) when (exception is not OutOfMemoryException) {
+			return null;
+		}
+	}
+
 	// Where its logic's IPanelHost.Output goes: its own pane, or the command window's it's shown in.
 	public PanelOutputPane? OutputPane => outputPane ?? (owner as IOutputPanel)?.OutputPane;
 
@@ -962,6 +999,7 @@ internal sealed class HotPanel : UserControl, IPanel, IPanelTools, IPanelClosing
 			}
 
 			logic.TabChanged += OnLogicTabChanged;
+			logic.ToolsChanged += RaiseToolsChanged;
 		}
 		catch (Exception exception) when (exception is not OutOfMemoryException) {
 			var cause = exception is TargetInvocationException { InnerException: { } inner } ? inner : exception;
@@ -981,6 +1019,7 @@ internal sealed class HotPanel : UserControl, IPanel, IPanelTools, IPanelClosing
 	private void Detach() {
 		if (logic is not null) {
 			logic.TabChanged -= OnLogicTabChanged;
+			logic.ToolsChanged -= RaiseToolsChanged;
 		}
 
 		host?.Dispose();

@@ -11,6 +11,29 @@ internal static class PanelKeys {
 	// PathRequest: a file or folder to show in Folders (its folder, selected)
 	// and Files (the file, selected).
 	public const string Reveal = "explorer.reveal";
+
+	// DatabaseRequest: a database (and maybe a table of it) to show in the Database panel - what picking a
+	// database in Folders posts.
+	public const string OpenDatabase = "database.open";
+
+	// string[] of paths: files something just made (the screen recorder's video, playlist and input log). Every
+	// unlocked Files panel shows their folder, picks them and tints their rows. Any code may post it for any
+	// file it creates; the GUI host posts it too (MainWindow.CreatedKey - the same text). Post CreatedAt first
+	// (long, UTC ticks) so a Files panel that is only being opened can tell the news is fresh.
+	public const string Created = "explorer.created";
+	public const string CreatedAt = "explorer.created.at";
+}
+
+// A request to show a database file, and a table of it, in the Database panel (posted under PanelKeys.OpenDatabase).
+// Like PathRequest, every post is a new one, and the panel opened by it picks it up when it starts, if recent.
+internal sealed record DatabaseRequest(string File, string? Table, DateTime When) {
+	public bool IsFresh => DateTime.UtcNow - When < TimeSpan.FromSeconds(5);
+
+	public static DatabaseRequest? Read(IPanelHost host, bool freshOnly = false) {
+		return host.Shared.Read<DatabaseRequest>(PanelKeys.OpenDatabase) is { File.Length: > 0 } request && (!freshOnly || request.IsFresh)
+			? request
+			: null;
+	}
 }
 
 // Groups the command window shows folded: a worker run's output, sent to

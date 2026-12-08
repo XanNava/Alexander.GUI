@@ -31,6 +31,13 @@ internal interface IPanelTools {
 	bool HasOutput { get; }
 	bool OutputOpen { get; }
 
+	// A lock beside the gear: a panel that follows something shared (the Files panel follows the folder
+	// picked in Folders) can be pinned where it is. Most panels have none.
+	bool HasLock => false;
+	bool IsLocked => false;
+	string LockTip => "";
+	void ToggleLock() { }
+
 	void Refresh();
 	void ToggleSettings();
 	void ToggleOutput();

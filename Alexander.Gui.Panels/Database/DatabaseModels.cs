@@ -45,6 +45,9 @@ internal sealed class TableInfo {
 	public int Rows { get; set; }
 	public string? Display { get; init; }
 	public string? Label { get; init; }
+
+	// The concept or service this table belongs to (null: not grouped).
+	public string? Group { get; init; }
 	public List<ColumnInfo> Columns { get; init; } = [];
 
 	// Every way this table's rows match another table's: a reference column (either way round) or a key link.
@@ -78,6 +81,9 @@ internal sealed class DatabaseInfo {
 	public string Folder { get; init; } = "";
 	public bool Exists { get; init; }
 	public string Name { get; init; } = "";
+
+	// "alexander" / "panel": made from the application's state (rebuilt, so edits aren't kept); null: an ordinary database.
+	public string? Kind { get; init; }
 	public List<TableInfo> Tables { get; init; } = [];
 	public List<RelationInfo> Relations { get; init; } = [];
 	public List<KeyLinkInfo> Keys { get; init; } = [];
@@ -90,7 +96,8 @@ internal sealed class DatabaseInfo {
 			File = (string?)json["file"] ?? "",
 			Folder = (string?)json["folder"] ?? "",
 			Exists = (bool?)json["exists"] ?? false,
-			Name = (string?)json["name"] ?? ""
+			Name = (string?)json["name"] ?? "",
+			Kind = json["kind"] is JsonValue { } kind && kind.TryGetValue<string>(out var kindName) && kindName.Length > 0 ? kindName : null
 		};
 
 		foreach (var node in json["tables"] as JsonArray ?? []) {
@@ -102,7 +109,8 @@ internal sealed class DatabaseInfo {
 				Name = (string?)table["name"] ?? "",
 				Rows = (int?)table["rows"] ?? 0,
 				Display = (string?)table["display"],
-				Label = (string?)table["label"]
+				Label = (string?)table["label"],
+				Group = table["group"] is JsonValue { } group && group.TryGetValue<string>(out var groupName) && groupName.Length > 0 ? groupName : null
 			};
 
 			foreach (var columnNode in table["columns"] as JsonArray ?? []) {

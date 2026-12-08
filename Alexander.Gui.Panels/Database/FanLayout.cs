@@ -10,10 +10,14 @@ public sealed class FanNode {
 	public string? Parent { get; set; }
 }
 
-// Where one table's bubble goes. Position is in layout units from the root (0, 0), Y down.
-// Length is the line to its parent, Angle the direction that line leaves the parent (0 = up,
-// clockwise), Number the table's place among its parent's children (1-based).
-internal sealed record FanPlacement(string Table, string? Parent, Vector2 Position, int Depth, float Length, float Angle, int Number);
+// One bubble to place: what it is called (a table's name; for a sub graph an id of its own), the bubble it
+// hangs from (null for the root) and how big it is - a sub graph's bubble is smaller than a table's.
+internal sealed record FanItem(string Id, string? Parent, float Radius);
+
+// Where one bubble goes. Position is in layout units from the root (0, 0), Y down. Length is the
+// line to its parent, Angle the direction that line leaves the parent (0 = up, clockwise), Number
+// the bubble's place among its parent's children (1-based), Radius how big the bubble is.
+internal sealed record FanPlacement(string Table, string? Parent, Vector2 Position, int Depth, float Length, float Angle, int Number, float Radius = 0f);
 
 // The relation fan: the root table in the middle, each table's connected tables fanned
 // round it with RadialLayout (evenly round the circle, 0 degrees up).
@@ -26,31 +30,42 @@ internal sealed record FanPlacement(string Table, string? Parent, Vector2 Positi
 //     free for the line back to its parent (n tables use n + 1 spokes), centred on the way
 //     out. Every second table (2nd, 4th...) of a parent turns its fan by 180/n degrees (n =
 //     how many tables it fans), so neighbouring branches don't line their spokes up.
+//   * Bubbles never overlap: when two would (two sub graphs of the same table, or a branch
+//     reaching into the next one), the lines from their lowest common parent to ALL of its
+//     connected bubbles get longer - by a tenth a time - until nothing touches. So a parent
+//     with many sub graphs simply gets a wider ring, and the tables round it make room.
 internal static class FanLayout {
-	public static List<FanPlacement> Compute(IReadOnlyList<FanNode> nodes, float unit, bool stagger = true) {
-		var placed = new List<FanPlacement>();
+	// The least air between two bubbles, in layout units; each round of spreading makes the lines this much longer.
+	private const float Gap = 10f;
+	private const float Growth = 1.1f;
+	private const float MostScale = 6f;
+	private const int MostRounds = 90;
 
-		if (nodes.Count == 0) {
-			return placed;
+	public static List<FanPlacement> Compute(IReadOnlyList<FanItem> items, float unit, bool stagger = true) {
+		if (items.Count == 0) {
+			return [];
 		}
 
-		var root = nodes[0].Table;
-		var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { root };
+		var root = items[0].Id;
+		var radii = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase) { [root] = items[0].Radius };
+		var parents = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 		var children = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
 
-		// A node whose parent isn't in the fan (or comes later) hangs from the root instead.
-		foreach (var node in nodes.Skip(1)) {
-			if (!known.Add(node.Table)) {
+		// A bubble whose parent isn't in the fan (or comes later) hangs from the root instead.
+		foreach (var item in items.Skip(1)) {
+			if (radii.ContainsKey(item.Id)) {
 				continue;
 			}
 
-			var parent = node.Parent is { } named && known.Contains(named) ? named : root;
+			var parent = item.Parent is { } named && radii.ContainsKey(named) ? named : root;
+			radii[item.Id] = item.Radius;
+			parents[item.Id] = parent;
 
 			if (!children.TryGetValue(parent, out var list)) {
 				children[parent] = list = [];
 			}
 
-			list.Add(node.Table);
+			list.Add(item.Id);
 		}
 
 		var heights = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -65,43 +80,95 @@ internal static class FanLayout {
 			return height;
 		}
 
-		void Place(string table, string? parent, Vector2 position, float? outward, int depth, float length, int number) {
-			placed.Add(new FanPlacement(table, parent, position, depth, length, outward ?? 0f, number));
+		// How much longer the lines from a parent to its bubbles are than the plain rule says.
+		var scales = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+		float ScaleOf(string table) => scales.TryGetValue(table, out var scale) ? scale : 1f;
 
-			if (!children.TryGetValue(table, out var kids)) {
-				return;
+		List<FanPlacement> Layout() {
+			var placed = new List<FanPlacement>();
+
+			void Place(string table, string? parent, Vector2 position, float? outward, int depth, float length, int number) {
+				placed.Add(new FanPlacement(table, parent, position, depth, length, outward ?? 0f, number, radii[table]));
+
+				if (!children.TryGetValue(table, out var kids)) {
+					return;
+				}
+
+				float[] angles;
+
+				if (outward is null) {
+					angles = RadialLayout.GetAngles(kids.Count, 0f);
+				}
+				else {
+					var back = outward.Value + 180f;
+					var turn = stagger && number % 2 == 0 && kids.Count >= 2 ? 180f / kids.Count : 0f;
+					angles = RadialLayout.GetAngles(kids.Count + 1, back + turn)[1..];
+				}
+
+				for (var i = 0; i < kids.Count; i++) {
+					var line = unit * (1 + Height(kids[i])) * ScaleOf(table);
+					Place(kids[i], table, RadialLayout.PointAtAngle(position, line, angles[i], yDown: true), angles[i], depth + 1, line, i + 1);
+				}
 			}
 
-			float[] angles;
-
-			if (outward is null) {
-				angles = RadialLayout.GetAngles(kids.Count, 0f);
-			}
-			else {
-				var back = outward.Value + 180f;
-				var turn = stagger && number % 2 == 0 && kids.Count >= 2 ? 180f / kids.Count : 0f;
-				angles = RadialLayout.GetAngles(kids.Count + 1, back + turn)[1..];
-			}
-
-			for (var i = 0; i < kids.Count; i++) {
-				var line = unit * (1 + Height(kids[i]));
-				Place(kids[i], table, RadialLayout.PointAtAngle(position, line, angles[i], yDown: true), angles[i], depth + 1, line, i + 1);
-			}
+			Place(root, null, Vector2.Zero, null, 0, 0f, 0);
+			return placed;
 		}
 
-		Place(root, null, Vector2.Zero, null, 0, 0f, 0);
-		return placed;
+		// The bubble's own name and the ones above it, up to the root.
+		List<string> Chain(string table) {
+			var chain = new List<string> { table };
+
+			while (parents.TryGetValue(chain[^1], out var above)) {
+				chain.Add(above);
+			}
+
+			return chain;
+		}
+
+		var result = Layout();
+
+		for (var round = 0; round < MostRounds; round++) {
+			var spread = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+			for (var a = 0; a < result.Count; a++) {
+				for (var b = a + 1; b < result.Count; b++) {
+					if (Vector2.Distance(result[a].Position, result[b].Position) >= result[a].Radius + result[b].Radius + Gap) {
+						continue;
+					}
+
+					// Pulled apart by their lowest common parent: the first name above one that is above the other too.
+					var above = new HashSet<string>(Chain(result[b].Table), StringComparer.OrdinalIgnoreCase);
+					spread.Add(Chain(result[a].Table).First(above.Contains));
+				}
+			}
+
+			spread.RemoveWhere(table => ScaleOf(table) >= MostScale);
+
+			if (spread.Count == 0) {
+				break;
+			}
+
+			foreach (var table in spread) {
+				scales[table] = Math.Min(MostScale, ScaleOf(table) * Growth);
+			}
+
+			result = Layout();
+		}
+
+		return result;
 	}
 
-	// The box round all the bubbles (each radius wide), for sizing the canvas.
-	public static (float Left, float Top, float Right, float Bottom) Bounds(IEnumerable<FanPlacement> placements, float radius) {
+	// The box round all the bubbles (each its radius and the margin wide), for sizing the canvas.
+	public static (float Left, float Top, float Right, float Bottom) Bounds(IEnumerable<FanPlacement> placements, float margin) {
 		float left = float.MaxValue, top = float.MaxValue, right = float.MinValue, bottom = float.MinValue;
 
 		foreach (var placement in placements) {
-			left = Math.Min(left, placement.Position.X - radius);
-			top = Math.Min(top, placement.Position.Y - radius);
-			right = Math.Max(right, placement.Position.X + radius);
-			bottom = Math.Max(bottom, placement.Position.Y + radius);
+			var reach = placement.Radius + margin;
+			left = Math.Min(left, placement.Position.X - reach);
+			top = Math.Min(top, placement.Position.Y - reach);
+			right = Math.Max(right, placement.Position.X + reach);
+			bottom = Math.Max(bottom, placement.Position.Y + reach);
 		}
 
 		return left > right ? (0, 0, 0, 0) : (left, top, right, bottom);

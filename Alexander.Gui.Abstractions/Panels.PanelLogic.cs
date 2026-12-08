@@ -146,6 +146,25 @@ public abstract class PanelLogic : IDisposable {
 
 	public virtual Task RefreshAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
+	// --- the tab bar's lock -------------------------------------------------------
+	//
+	// A panel that follows something shared (the Files panel follows the folder picked in Folders) can be
+	// pinned where it is: a lock beside the gear. IsLocked: null = this panel has no lock (no button), true =
+	// locked (the button is lit), false = unlocked. ToggleLock is the click. RaiseToolsChanged when IsLocked
+	// changed by itself: the GUI draws the tab bar's buttons again.
+
+	public virtual bool? IsLocked => null;
+
+	public virtual string LockTip => IsLocked == true ? "Locked - click to unlock" : "Unlocked - click to lock";
+
+	public virtual void ToggleLock() { }
+
+	public event Action? ToolsChanged;
+
+	protected void RaiseToolsChanged() {
+		ToolsChanged?.Invoke();
+	}
+
 	// A document window's tab ✕ asks this first: false keeps it open (unsaved
 	// changes the user cancelled). Save or ask in here.
 	public virtual Task<bool> CanCloseAsync() => Task.FromResult(true);

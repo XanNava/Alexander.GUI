@@ -64,6 +64,11 @@ public sealed class ThreadEntry {
 // there (like Exit) until you reply under the step's output.
 public sealed class WorkerPausedException(string reason) : OperationCanceledException(reason);
 
+// A whole run of a worker ended (WorkerRunner.RunEnded): where, how it ended (Kind: "done", "failed", "stopped",
+// "needs-answers", "needs-reply", "paused", "usage-stopped"), its exit code, how long it took, whether it was the whole
+// worker (not one step), and whether it carried on from a pause.
+public sealed record WorkerRunEnded(string Path, string Name, string Kind, int? ExitCode, TimeSpan Took, bool Whole, bool Resumed);
+
 // One thing an AI step asked you, and your answer (null until given).
 // One thing an AI step says is still left to do - something it couldn't
 // do itself, for you or a later step.
@@ -81,6 +86,7 @@ public sealed class PastThread {
 	public List<ThreadEntry> Entries { get; set; } = [];
 	public List<AiQuestion>? Questions { get; set; }
 	public List<TodoItem>? Todos { get; set; }
+	public List<DownloadItem>? Downloads { get; set; }
 }
 
 // One file an AI step made or changed (its file tools): where, what
@@ -98,6 +104,15 @@ public sealed class TodoItem {
 	// Split off into a sub-worker (its file name, in the same folder): that
 	// worker does this step, with this one's context.
 	public string? SplitTo { get; set; }
+}
+
+// One thing an AI step says the user has to download (a ```downloads block, or DOWNLOAD-BLOCK in the
+// Claude app's window): a name and an http(s) address. Alexander downloads nothing itself - the card
+// opens the address in the browser when the user presses Open, and Done is the user's own tick.
+public sealed class DownloadItem {
+	public string Name { get; set; } = "";
+	public string Url { get; set; } = "";
+	public bool Done { get; set; }
 }
 
 public sealed class AiQuestion {
@@ -709,6 +724,7 @@ public sealed class WorkerFile {
 			target.LastRun = ran.LastRun;
 			target.Questions = ran.Questions;
 			target.Todos = ran.Todos;
+			target.Downloads = ran.Downloads;
 			target.Thread = ran.Thread;
 			target.ThreadNumber = ran.ThreadNumber;
 			target.ThreadStarted = ran.ThreadStarted;
@@ -941,7 +957,7 @@ public sealed class WorkerFile {
 
 	// What a plan's sub-worker is told about where it sits: the whole task, the goal, the plan with
 	// its own step marked and the ones before it ticked, and what the steps before it did (before).
-	internal static string PlanContext(string instruction, string goal, IReadOnlyList<string> steps, int index, IReadOnlyList<(string Step, string? Result)> before) {
+	internal static string PlanContext(string instruction, string goal, IReadOnlyList<string> steps, int index, IReadOnlyList<(string Step, string? Result)> before, string? rerun = null) {
 		var text = new StringBuilder("This task is one step of a plan made to reach a goal.")
 			.AppendLine().AppendLine().AppendLine("The whole task:").AppendLine(instruction.Trim())
 			.AppendLine().AppendLine("The goal - what success looks like:").AppendLine(goal.Trim())
@@ -971,7 +987,70 @@ public sealed class WorkerFile {
 			}
 		}
 
+		// A step done again: the first pass ran while something was missing or wrong, and a check repaired it since.
+		if (!string.IsNullOrWhiteSpace(rerun)) {
+			text.AppendLine().AppendLine(RerunNote(rerun));
+		}
+
 		return text.AppendLine().Append("Do only your step. Check what's already there before you make or change anything.").ToString();
+	}
+
+	// What a step done a second time is told: a check repaired what it depends on since its first pass.
+	internal static string RerunNote(string check) {
+		return "This is your step done a second time. The first pass ran while something it depends on was missing or wrong; a check afterwards repaired that. What the check said:\n"
+			+ check.Trim()
+			+ "\nLook at what your step made the first time and change only what the repair makes necessary - leave what is right as it is.";
+	}
+
+	// The worker that checks a plan's result against its goal and repairs it (WorkerRunner.FinishPlanAsync) - or,
+	// for a plain worker with an AI step that failed, what its steps made (WorkerRunner.RepairAsync):
+	// "<parent> - check and repair", a child of the worker at parentPath like the plan's steps, with one AI
+	// step - the instruction, the goal. It is made once and rewritten for every check (the instruction says
+	// how the steps went this time), so the folder holds one of it and its versions are the checks. A
+	// worker of that name that can't be rewritten is left alone and the check gets a new name.
+	public static string CreatePlanCheck(string parentPath, WorkerFile parent, string instruction, string goal) {
+		var folder = Path.GetDirectoryName(parentPath)!;
+		var parentName = Path.GetFileNameWithoutExtension(parentPath);
+		string path;
+
+		for (var attempt = 1; ; attempt++) {
+			path = Path.Combine(folder, $"{parentName} - check and repair{(attempt == 1 ? "" : $" {attempt}")}{Extension}");
+
+			if (!File.Exists(path)) {
+				break;
+			}
+
+			if (UpdateState(path, file => {
+				if (file.Commands.LastOrDefault(step => step.IsAi) is { } step) {
+					step.Blocks = [new CommandBlock { Kind = BlockKinds.Ai, Text = instruction.Trim() }];
+					step.Goal = goal;
+				}
+			})) {
+				return path;
+			}
+		}
+
+		var commands = parent.Commands
+			.Where(other => other.IsVariable)
+			.Select(other => new WorkerCommand { Blocks = other.Blocks.Select(block => new CommandBlock { Kind = block.Kind, Text = block.Text }).ToList() })
+			.ToList();
+
+		commands.Add(new WorkerCommand {
+			Blocks = [new CommandBlock { Kind = BlockKinds.Ai, Text = instruction.Trim() }],
+			Goal = goal
+		});
+
+		var created = new WorkerFile {
+			Name = Path.GetFileNameWithoutExtension(path),
+			Parent = Path.GetFileName(parentPath),
+			Commands = commands
+		};
+
+		var permissions = parent.EffectivePermissions;
+		permissions.SubWorkers = false;
+		created.SetPermissions(permissions);
+		created.Save(path);
+		return path;
 	}
 	// A worker was renamed: its sub-workers' Parent and its parent's TODO
 	// links (SplitTo) follow, so the list and the links still work.
@@ -1126,8 +1205,15 @@ public sealed class WorkerCommand {
 	// of its answer), with what you've ticked off. Null when it has none.
 	public List<TodoItem>? Todos { get; set; }
 
+	// What an AI step says the user has to download (a ```downloads block at the end of its answer):
+	// each with a button that opens it, and a tick when it's got. Null when it has none.
+	public List<DownloadItem>? Downloads { get; set; }
+
 	[JsonIgnore]
 	public int OpenTodos => Todos?.Count(todo => !todo.Done) ?? 0;
+
+	[JsonIgnore]
+	public int OpenDownloads => Downloads?.Count(download => !download.Done) ?? 0;
 
 	// An AI step's conversation while it waits on you: what the AI said
 	// each round, and your replies. Sent whole every time it asks again;
@@ -1145,7 +1231,7 @@ public sealed class WorkerCommand {
 	public void ArchiveThread(bool fresh) {
 		var hasThread = Thread is { Count: > 0 };
 
-		if (hasThread || fresh && (Questions is { Count: > 0 } || Todos is { Count: > 0 })) {
+		if (hasThread || fresh && (Questions is { Count: > 0 } || Todos is { Count: > 0 } || Downloads is { Count: > 0 })) {
 			PastThreads ??= [];
 			PastThreads.Add(new PastThread {
 				Number = ThreadNumber ?? NextThreadNumber(),
@@ -1153,7 +1239,8 @@ public sealed class WorkerCommand {
 				Ended = DateTimeOffset.Now,
 				Entries = Thread ?? [],
 				Questions = Questions?.ToList(),
-				Todos = Todos?.ToList()
+				Todos = Todos?.ToList(),
+				Downloads = Downloads?.ToList()
 			});
 		}
 
@@ -1216,6 +1303,7 @@ public sealed class WorkerCommand {
 		ThreadStarted = target.Started;
 		Questions = target.Questions;
 		Todos = target.Todos;
+		Downloads = target.Downloads;
 		ShowLastAnswer();
 		return true;
 	}
@@ -1233,7 +1321,8 @@ public sealed class WorkerCommand {
 			.ToList();
 
 		var (withoutQuestions, asked) = WorkerRunner.TakeQuestions(kept[^1].Text);
-		var (_, steps) = WorkerRunner.TakeTodos(withoutQuestions);
+		var (withoutDownloads, links) = WorkerRunner.TakeDownloads(withoutQuestions);
+		var (_, steps) = WorkerRunner.TakeTodos(withoutDownloads);
 
 		ArchiveThread(fresh: true);
 
@@ -1242,6 +1331,7 @@ public sealed class WorkerCommand {
 		ThreadStarted = DateTimeOffset.Now;
 		Questions = asked.Count > 0 ? asked.Select(question => new AiQuestion { Text = question }).ToList() : null;
 		Todos = steps is { Count: > 0 } ? steps.Select(step => new TodoItem { Text = step }).ToList() : null;
+		Downloads = links is { Count: > 0 } ? links : null;
 		ShowLastAnswer();
 		return true;
 	}
@@ -1263,7 +1353,8 @@ public sealed class WorkerCommand {
 		}
 
 		var (withoutQuestions, _) = WorkerRunner.TakeQuestions(last.Text);
-		var (text, _) = WorkerRunner.TakeTodos(withoutQuestions);
+		var (withoutDownloads, _) = WorkerRunner.TakeDownloads(withoutQuestions);
+		var (text, _) = WorkerRunner.TakeTodos(withoutDownloads);
 		LastOutput = ClipOutput(text.Trim());
 		LastExitCode = 0;
 		LastRun = last.At;
@@ -1401,6 +1492,39 @@ public sealed class WorkerRunner(
 
 	// The exit code a command stopped with Stop command gets (as Ctrl+C would).
 	public const int StoppedExitCode = 130;
+
+	// --- watched from outside (the phone: Alexander.Gui.Panels.Phone) -------------------------------------------------
+
+	// The whole runs going now - a worker's own, not the workers a Worker step runs inside it; a run of one step (▶, a
+	// reply) counts too - by full path. The phone lists them, reads their output and stops them.
+	private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, WorkerRunner> ActiveRuns = new(StringComparer.OrdinalIgnoreCase);
+
+	public static IReadOnlyCollection<WorkerRunner> ActiveNow => ActiveRuns.Values.ToList();
+
+	// A whole run ended: raised as RunAsync leaves, on whatever thread that is. A handler that throws is ignored.
+	public static event Action<WorkerRunEnded>? RunEnded;
+
+	// The worker this runner runs (null when it runs no worker file), when the run started, and the end of what it printed.
+	public string? WorkerPath => workerPath;
+	public DateTimeOffset? StartedAt { get; private set; }
+
+	public string OutputTail(int max) {
+		lock (captureGate) {
+			return runLines.Length <= max ? runLines.ToString() : runLines.ToString(runLines.Length - max, max);
+		}
+	}
+
+	// Off: this run's AI steps never go into the Claude app's window (a run from the phone, while a game is running).
+	// Shared with the nested workers it runs.
+	public bool AllowClaudeApp { get; init; } = true;
+
+	private static string KindOf(int exitCode) => exitCode switch {
+		0 => "done",
+		NeedsAnswersExitCode => "needs-answers",
+		UsageStoppedExitCode => "usage-stopped",
+		StoppedExitCode => "stopped",
+		_ => "failed"
+	};
 
 	// Paths of the workers running above this one (for loops); set for nested runs.
 	private IReadOnlySet<string> chain = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1628,6 +1752,14 @@ public sealed class WorkerRunner(
 		runSource = run;
 		Report(WorkerStates.Running);
 
+		// A whole run of a worker (not one a Worker step runs inside another) is listed in ActiveRuns while it goes.
+		var isTop = parentName is null && workerPath is not null;
+
+		if (isTop) {
+			StartedAt = DateTimeOffset.Now;
+			ActiveRuns[Path.GetFullPath(workerPath!)] = this;
+		}
+
 		// When it started: kept with the run in the log (its time).
 		var started = DateTimeOffset.Now;
 
@@ -1666,10 +1798,13 @@ public sealed class WorkerRunner(
 		}
 
 		var outcome = "stopped";
+		var endKind = "stopped";
+		int? endCode = null;
 
 		try {
 			var exitCode = await RunCommandsAsync(commands, run.Token, startAt, resumeWorker);
 			outcome = $"finished, exit code {exitCode}";
+			(endKind, endCode) = (KindOf(exitCode), exitCode);
 
 			if (tracked) {
 				WorkerFile.UpdateState(workerPath!, file => (file.LastResult, file.LastResultAt) = (exitCode, DateTimeOffset.Now));
@@ -1679,6 +1814,7 @@ public sealed class WorkerRunner(
 		}
 		catch (OperationCanceledException exception) when (exiting) {
 			outcome = exception is WorkerPausedException ? "paused - an AI step is waiting on your reply" : "paused (Exit)";
+			endKind = exception is WorkerPausedException ? "needs-reply" : "paused";
 			throw;
 		}
 		catch (OperationCanceledException) when (tracked) {
@@ -1688,10 +1824,23 @@ public sealed class WorkerRunner(
 		}
 		catch (Exception exception) when (exception is not OperationCanceledException) {
 			outcome = $"couldn't run: {exception.Message}";
+			endKind = "failed";
 			throw;
 		}
 		finally {
 			runSource = null;
+
+			if (isTop) {
+				ActiveRuns.TryRemove(new KeyValuePair<string, WorkerRunner>(Path.GetFullPath(workerPath!), this));
+
+				try {
+					RunEnded?.Invoke(new WorkerRunEnded(Path.GetFullPath(workerPath!), Path.GetFileNameWithoutExtension(workerPath!), endKind, endCode, DateTimeOffset.Now - started, TrackState, resume));
+				}
+				catch (Exception exception) when (exception is not OutOfMemoryException) {
+					// A listener's own trouble is not the run's.
+				}
+			}
+
 			Report(null);
 
 			if (workerPath is not null) {
@@ -1726,9 +1875,18 @@ public sealed class WorkerRunner(
 		}
 	}
 
-	private async Task<int> RunCommandsAsync(IReadOnlyList<WorkerCommand> commands, CancellationToken token, int startAt = 0, string? resumeWorker = null) {
+	// again: the second pass after a repair - only the commands it names run (RepairAsync).
+	private async Task<int> RunCommandsAsync(IReadOnlyList<WorkerCommand> commands, CancellationToken token, int startAt = 0, string? resumeWorker = null, RunAgain? again = null) {
 		string? input = null;
 		var exitCode = 0;
+
+		// An AI step that goes wrong is noted and the commands after it still run; a check at the end repairs it
+		// (RepairAsync). Only for a whole run of a worker of its own, and not in the second pass.
+		var repairs = again is null && RepairsAiSteps();
+		var problems = new List<(int Number, string Why)>();
+		var how = new string?[commands.Count];
+		var failedInARow = 0;
+		var worst = 0;
 
 		// A worker's variables are set before any of its commands run, so a
 		// variable written below an AI step still reaches it.
@@ -1741,6 +1899,12 @@ public sealed class WorkerRunner(
 
 		for (var index = startAt; index < commands.Count; index++) {
 			var command = commands[index];
+
+			// The second pass runs only the commands the check named.
+			if (again is not null && !again.Only.Contains(index + 1)) {
+				continue;
+			}
+
 			var text = command.Render();
 
 			if (text.Length == 0) {
@@ -1752,6 +1916,7 @@ public sealed class WorkerRunner(
 				Emit($"[{index + 1}] Var> {set}", false);
 				Record(command, index, set, 0);
 				CommandFinished?.Invoke(index);
+				how[index] = "done";
 				continue;
 			}
 
@@ -1772,6 +1937,7 @@ public sealed class WorkerRunner(
 				Emit($"    {shown}", false);
 				Record(command, index, shown, 0);
 				CommandFinished?.Invoke(index);
+				how[index] = "done";
 				continue;
 			}
 
@@ -1783,6 +1949,7 @@ public sealed class WorkerRunner(
 			// Turned off mid-run (the eye): no more commands.
 			if (!IgnoreDisabled && workerPath is not null && WorkerFile.IsDisabled(workerPath)) {
 				Emit("    stopped: this worker was turned off", true);
+				Unrepaired(problems);
 				return 1;
 			}
 
@@ -1790,9 +1957,18 @@ public sealed class WorkerRunner(
 			var aiStep = command.IsAi;
 			var workerStep = command.IsWorker;
 			var callStep = command.IsCall;
-			var label = aiStep ? "AI" : workerStep ? "Worker" : callStep ? "Call" : "";
-			Emit($"[{index + 1}] {label}> {text}{(input is not null ? "   (input piped from the previous command)" : "")}", false);
 
+			// A step done again is checked against the usage cap first, as a plan's steps are.
+			if (again is not null && aiStep && await UsageStopAsync(PermissionsFor(command), token) is { } capped) {
+				Emit($"    stopped before command {index + 1} is done again: {capped} - run this worker again to carry on", true);
+				return UsageStoppedExitCode;
+			}
+
+			var label = aiStep ? "AI" : workerStep ? "Worker" : callStep ? "Call" : "";
+			Emit($"[{index + 1}] {label}{(again is null ? "" : " (again)")}> {text}{(input is not null ? "   (input piped from the previous command)" : "")}", false);
+
+			var before = exitCode;
+			ranPlan = false;
 			string? output = null;
 			using var step = CancellationTokenSource.CreateLinkedTokenSource(token);
 			stepSource = step;
@@ -1808,7 +1984,7 @@ public sealed class WorkerRunner(
 			nestedTarget = null;
 
 			try {
-				(exitCode, output) = aiStep ? await RunAiAsync(command, text, input, capture: pipe, step.Token)
+				(exitCode, output) = aiStep ? await RunAiAsync(command, again is null ? text : $"{text}\n\n{WorkerFile.RerunNote(again.Note)}", input, capture: pipe, step.Token)
 					: workerStep ? await RunWorkersAsync(text, input, step.Token, index == startAt ? resumeWorker : null)
 					: callStep ? await RunCallAsync(WorkerVariables.Substitute(text, Variables), capture: pipe, step.Token)
 					: await RunOneAsync(text, input, capture: pipe, step.Token);
@@ -1860,6 +2036,14 @@ public sealed class WorkerRunner(
 				Emit("    hint: this reads like a sentence, not a program. Set the block's type to AI to send it to your AI client, or to Worker to run other workers (* = all the others).", false);
 			}
 
+			if (again is null) {
+				how[index] = HowItWent(exitCode);
+			}
+
+			if (aiStep && exitCode == 0) {
+				failedInARow = 0;
+			}
+
 			input = pipe ? output : null;
 
 			if (pipe && output is not null) {
@@ -1870,23 +2054,67 @@ public sealed class WorkerRunner(
 			if (exitCode != 0) {
 				Emit($"    exit code {exitCode}", true);
 
+				if (again is not null) {
+					worst = exitCode;
+				}
+
 				// The Claude usage is at the cap (why is above): nothing more runs in this worker.
 				if (exitCode == UsageStoppedExitCode) {
+					Unrepaired(problems);
 					return exitCode;
 				}
 
-				// An AI step that was refused stops the worker; one you stopped,
-				// or one waiting on your answers, doesn't.
+				// An AI step that was refused: one you stopped, or one waiting on your answers, doesn't count.
 				if (aiStep && exitCode is not (StoppedExitCode or NeedsAnswersExitCode)) {
-					Emit("    stopped: the AI step didn't complete (why is above)", true);
-					return exitCode;
+					// Done again and still not finished: it stays as it is, and the rest of the second pass goes on.
+					if (again is not null) {
+						Emit($"    command {index + 1} didn't finish when done again (why is above) - it stays as it is", true);
+						continue;
+					}
+
+					// A whole run of a worker of its own goes on past it - when the next command doesn't need it:
+					// the check at the end repairs it, and what ran after it is done again if it depends on it.
+					// Anything else (a command run on its own, a plan's sub-worker, a plan - which repairs itself -,
+					// "then, if it worked", a pipe) stops here.
+					if (!repairs || ranPlan || command.Next != WorkerNext.Then) {
+						var needs = !repairs || ranPlan ? "" : command.Next == WorkerNext.And ? " - the next command only runs if this one worked" : command.Next == WorkerNext.Pipe ? " - the next command needs its output" : "";
+						Emit($"    stopped: the AI step didn't complete (why is above){needs}", true);
+						Unrepaired(problems);
+						return exitCode;
+					}
+
+					var failed = exitCode;
+					problems.Add((index + 1, WhyFailed(command.LastOutput, failed)));
+					how[index] = $"DID NOT FINISH: {problems[^1].Why}";
+					exitCode = before;
+					failedInARow++;
+
+					// Two in a row: the AI is probably not answering - more steps would only fail the same way.
+					if (failedInARow >= MaxFailuresInARow) {
+						Emit($"    stopped: {failedInARow} AI steps in a row didn't finish - the AI is probably not answering. Fix that, then run this worker again", true);
+						Unrepaired(problems);
+						return failed;
+					}
+
+					Emit($"    going on with the next commands; the check at the end repairs command {index + 1}", false);
+					continue;
 				}
 
 				if (command.Next == WorkerNext.And) {
 					Emit("    stopped: the next command only runs if this one worked", true);
+					Unrepaired(problems);
 					return exitCode;
 				}
 			}
+		}
+
+		if (again is not null) {
+			return worst;
+		}
+
+		// All tried, and an AI step didn't finish: the check repairs it, and what depends on it is done again.
+		if (problems.Count > 0) {
+			return await RepairAsync(commands, how, problems, exitCode, token);
 		}
 
 		return exitCode;
@@ -1983,6 +2211,7 @@ public sealed class WorkerRunner(
 				AskUser = AskUser,
 				Call = Call,
 				UsageStop = UsageStop,
+				AllowClaudeApp = AllowClaudeApp,
 
 				// The project it starts with: this step's, else the worker's (its own Folder step changes only its own).
 				Project = stepProject ?? Project,
@@ -2156,7 +2385,7 @@ public sealed class WorkerRunner(
 	private async Task<AiAnswer> AskStepAsync(string instruction, WorkerCommand command, string? input, CancellationToken token) {
 		// The Claude app's window is open (and the terminal's gear lets it be
 		// used): the step goes in there, like typing it, not to the API.
-		if (ClaudeApp.Ready) {
+		if (AllowClaudeApp && ClaudeApp.Ready) {
 			if (stepProject is not null) {
 				Emit("    note: that window has its own file access - the rules for the project are only asked for in the prompt there, not held", false);
 			}
@@ -2218,8 +2447,10 @@ public sealed class WorkerRunner(
 			try {
 				var result = await Call("ai.step", payload.ToJsonString(), token);
 
-				// The Claude app's usage (if it's open), for the usage window.
-				ClaudeApp.NoteUsage();
+				// The Claude app's usage (if it's open), for the usage window - not by a run that keeps off the window.
+				if (AllowClaudeApp) {
+					ClaudeApp.NoteUsage();
+				}
 
 				// What it looked at, before the answer: "read Assets\X.cs" ...
 				if (System.Text.Json.Nodes.JsonNode.Parse(result ?? "{}") is System.Text.Json.Nodes.JsonObject parsed
@@ -2325,7 +2556,14 @@ public sealed class WorkerRunner(
 			$"{(files.Count > 0 ? $", {files.Count} file{(files.Count == 1 ? "" : "s")}" : "")}) - waiting for Claude to finish there…", false);
 
 		var sent = text.ToString();
+		var earlier = ClaudeApp.LastReply;
 		var reply = await ClaudeApp.SendAsync(sent, files, token);
+
+		// An empty reply, our own message read back or the last reply again is not an answer: the step
+		// did nothing, so it doesn't finish (a plan then repairs it after the others).
+		if (ClaudeApp.WhyNotAnAnswer(sent, reply.Reply, earlier) is { } why) {
+			throw new InvalidOperationException($"{why} The step did nothing, so it doesn't count as finished.");
+		}
 
 		if (reply.TimedOut) {
 			Emit("    Claude was still going when the wait ran out: this is what its window showed by then.", true);
@@ -2890,6 +3128,9 @@ public sealed class WorkerRunner(
 		"  Start each optional step in the todo block with \"Optional:\".\n" +
 		"- If you can't do this properly without more information from the user, ask for it in a block\n```questions\none question per line\n```\n" +
 		"  Only ask what you really need, and nothing already given above.\n" +
+		"- If the user has to download something you can't fetch yourself (an installer, a mod file, a tool), list each one in a block\n```downloads\nname | https://the-full-address\n```\n" +
+		"  One per line: a name, a bar, then the real address of the file or its download page, written out in full (no Markdown link). " +
+		"Only addresses you are sure about; it replaces any earlier list. Leave the block out when there is nothing to download.\n" +
 		"Nothing after the blocks.";
 
 	// The TODO list it gave before, with what the user has ticked off.
@@ -2971,6 +3212,68 @@ public sealed class WorkerRunner(
 		return ((answer[..match.Index] + answer[(match.Index + match.Length)..]).TrimEnd(), questions);
 	}
 
+	// ```downloads ... ``` in an answer: the answer without it, and what was in it (null when there's no
+	// block - the list stays as it was). A line is "name | https://address" (a dash or a colon for the bar,
+	// a bullet or number in front, and a Markdown link all read too). Only http and https addresses count,
+	// so nothing but a web page can be opened from the card; a block with no usable line is an empty list
+	// (it clears the old one).
+	internal static (string Text, List<DownloadItem>? Downloads) TakeDownloads(string answer) {
+		var match = System.Text.RegularExpressions.Regex.Match(answer, @"```\s*downloads?\s*\r?\n(?<body>.*?)```",
+			System.Text.RegularExpressions.RegexOptions.Singleline | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+		if (!match.Success) {
+			return (answer, null);
+		}
+
+		var items = new List<DownloadItem>();
+
+		foreach (var raw in match.Groups["body"].Value.Split('\n')) {
+			var line = System.Text.RegularExpressions.Regex.Replace(raw.Trim(), @"^(?:[-*•]|\d+[.)]|\[[ xX]?\])\s*", "");
+			var found = System.Text.RegularExpressions.Regex.Match(line, @"https?://[^\s<>""]+", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+			if (!found.Success) {
+				continue;
+			}
+
+			var address = found.Value.TrimEnd('.', ',', ';', ')', ']', '>', '\'', '*', '`');
+
+			if (address.Length > 2000 || !Uri.TryCreate(address, UriKind.Absolute, out var uri)
+				|| (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) || uri.Host.Length == 0
+				|| items.Any(item => string.Equals(item.Url, address, StringComparison.OrdinalIgnoreCase))) {
+				continue;
+			}
+
+			var name = (line[..found.Index] + line[(found.Index + found.Length)..]).Trim(' ', '\t', '-', '–', '—', ':', '|', '(', ')', '[', ']', '<', '>', '*', '`');
+			name = name.Length == 0 ? uri.Host : name.Length <= 120 ? name : name[..120] + "…";
+			items.Add(new DownloadItem { Name = name, Url = address });
+		}
+
+		return ((answer[..match.Index] + answer[(match.Index + match.Length)..]).TrimEnd(), items);
+	}
+
+	// A new list from the AI: an address it kept keeps your tick; an empty block clears the list.
+	private static void MergeDownloads(WorkerCommand command, List<DownloadItem> links) {
+		var before = command.Downloads ?? [];
+
+		foreach (var link in links) {
+			link.Done = before.Any(old => old.Done && string.Equals(old.Url, link.Url, StringComparison.OrdinalIgnoreCase));
+		}
+
+		command.Downloads = links.Count == 0 ? null : links;
+	}
+
+	private void EmitDownloads(WorkerCommand command) {
+		if (command.Downloads is not { Count: > 0 } downloads) {
+			return;
+		}
+
+		Emit($"    ⬇ to download ({command.OpenDownloads} of {downloads.Count} open) - Alexander downloads nothing itself; open each address (the step's card has an Open button for each):", false);
+
+		foreach (var item in downloads) {
+			Emit($"      {(item.Done ? "☑" : "⬇")} {item.Name} - {item.Url}", false);
+		}
+	}
+
 	// One AI step: exit 0 with the answer, NeedsAnswersExitCode when it has
 	// questions you left for later, or 1 with why it stopped. When it asks
 	// something, the worker waits for your answers (AskUser) and asks again
@@ -3016,6 +3319,7 @@ public sealed class WorkerRunner(
 			&& string.IsNullOrWhiteSpace(command.PendingReply)) {
 
 			if (await RunGoalAsync(command, instruction, permissions, token) is { } planned) {
+				ranPlan = true;
 				return (planned.ExitCode, capture ? planned.Summary : null);
 			}
 		}
@@ -3073,7 +3377,8 @@ public sealed class WorkerRunner(
 			}
 
 			var (withoutQuestions, asked) = TakeQuestions(answer.Text);
-			var (text, steps) = TakeTodos(withoutQuestions);
+			var (withoutDownloads, links) = TakeDownloads(withoutQuestions);
+			var (text, steps) = TakeTodos(withoutDownloads);
 			AddToThread(command, ThreadEntry.Ai, answer.Text);
 
 			if (!capture || asked.Count > 0) {
@@ -3086,6 +3391,12 @@ public sealed class WorkerRunner(
 			if (steps is not null) {
 				MergeTodos(command, steps);
 				EmitTodos(command);
+			}
+
+			// What the user has to download: on the command, each with an Open button on the card.
+			if (links is not null) {
+				MergeDownloads(command, links);
+				EmitDownloads(command);
 			}
 
 			var cost = answer.Cost is { } value
@@ -3170,9 +3481,17 @@ public sealed class WorkerRunner(
 	// AI steps are: in the Claude app's window when that's what they use, else through the default
 	// client. blocks: the answer has a ```todo block - the app's window is told how to write one.
 	private async Task<string> AskPlainAsync(string prompt, bool blocks, CancellationToken token) {
-		if (ClaudeApp.Ready) {
-			var reply = await ClaudeApp.SendAsync(blocks ? prompt + ClaudeApp.BlockNote : prompt, null, token, TimeSpan.FromMinutes(10));
+		if (AllowClaudeApp && ClaudeApp.Ready) {
+			var sent = blocks ? prompt + ClaudeApp.BlockNote : prompt;
+			var earlier = ClaudeApp.LastReply;
+			var reply = await ClaudeApp.SendAsync(sent, null, token, TimeSpan.FromMinutes(10));
 			Emit("    (asked in the Claude app's window)", false);
+
+			// Our own message read back would give a "plan" of the example lines in the note.
+			if (ClaudeApp.WhyNotAnAnswer(sent, reply.Reply, earlier) is { } why) {
+				throw new InvalidOperationException(why);
+			}
+
 			return ClaudeApp.WithFences(reply.Reply);
 		}
 
@@ -3182,7 +3501,9 @@ public sealed class WorkerRunner(
 			: "price unknown";
 
 		Emit($"    {answer.Model} ({answer.ProfileId}): {answer.InputTokens:N0} tokens in, {answer.OutputTokens:N0} out{(answer.Estimated ? " (estimated)" : "")} · {cost}", false);
-		ClaudeApp.NoteUsage();
+		if (AllowClaudeApp) {
+			ClaudeApp.NoteUsage();
+		}
 		return answer.Text;
 	}
 
@@ -3418,13 +3739,19 @@ public sealed class WorkerRunner(
 	}
 
 	// Runs the open sub-workers of the plan in order. Each is checked against the usage cap first;
-	// it gets what the steps before it did (its Context); one that finishes is ticked in the TODO
-	// list. A step that doesn't finish stops the plan there - run this step again to carry on.
+	// it gets what the steps before it did (its Context); one that finishes is ticked in the TODO list.
+	// A step that goes wrong (the AI stopped, or what came back wasn't an answer) doesn't stop the plan:
+	// the steps after it still run, and when they are all tried FinishPlanAsync checks the result against
+	// the goal, repairs what went wrong and does again what depends on it. What does stop the plan is what
+	// needs you or a wait - answers, the usage cap, a Stop - and two steps failing in a row (the AI is
+	// probably not answering); run this step again to carry on from the open ones.
 	private async Task<(int ExitCode, string Summary)> RunPlanAsync(WorkerCommand command, string instruction, string goal, List<TodoItem> open, AiPermissions permissions, CancellationToken token) {
 		var plan = command.Todos!.Where(todo => todo.SplitTo is not null).ToList();
 		var steps = plan.Select(todo => todo.Text).ToList();
 		var here = Path.GetDirectoryName(Path.GetFullPath(workerPath!))!;
 		var summary = new StringBuilder();
+		var problems = new List<(int Number, string Why)>();
+		var failedInARow = 0;
 
 		foreach (var todo in open) {
 			token.ThrowIfCancellationRequested();
@@ -3443,6 +3770,7 @@ public sealed class WorkerRunner(
 			var (exitCode, _) = await RunWorkersAsync("", null, token, only: [path]);
 
 			if (exitCode == 0) {
+				failedInARow = 0;
 				todo.Done = true;
 				WorkerFile.SaveResult(workerPath!, -1, command);
 				summary.AppendLine($"Step {number} done: {todo.Text}");
@@ -3455,20 +3783,290 @@ public sealed class WorkerRunner(
 				return (exitCode, summary.ToString());
 			}
 
-			Emit(exitCode == NeedsAnswersExitCode
-				? $"    stopped: step {number} is waiting on your answers - answer in its worker ({Path.GetFileNameWithoutExtension(path)}), then run this step again to carry on"
-				: $"    stopped: step {number} didn't finish (exit code {exitCode}) - fix it (or its worker), then run this step again to carry on from there", true);
+			// Waiting on your answers, or stopped by you: the plan waits there, as it always did.
+			if (exitCode is NeedsAnswersExitCode or StoppedExitCode) {
+				Emit(exitCode == NeedsAnswersExitCode
+					? $"    stopped: step {number} is waiting on your answers - answer in its worker ({Path.GetFileNameWithoutExtension(path)}), then run this step again to carry on"
+					: $"    stopped: step {number} was stopped - run this step again to carry on from there", true);
 
-			return (exitCode, summary.ToString());
+				return (exitCode, summary.ToString());
+			}
+
+			// Gone wrong: noted, and the plan goes on - the check at the end repairs it, and what came
+			// after it is done again if it depended on it.
+			problems.Add((number, WhyStepFailed(path, exitCode)));
+			failedInARow++;
+			Emit($"    step {number} didn't finish (exit code {exitCode}): {problems[^1].Why}", true);
+
+			if (failedInARow >= MaxFailuresInARow) {
+				Emit($"    stopped: {failedInARow} steps in a row didn't finish - the AI is probably not answering. Fix that, then run this step again to carry on from the open ones", true);
+				return (exitCode, summary.ToString());
+			}
+
+			Emit($"    going on with the next steps; the check at the end repairs step {number}", false);
 		}
 
-		Emit($"    the plan is done: {plan.Count} sub-worker{(plan.Count == 1 ? "" : "s")} finished - check the result against the goal", false);
-		summary.AppendLine("The plan is done.");
-		return (0, summary.ToString());
+		return await FinishPlanAsync(command, instruction, goal, plan, problems, permissions, summary, token);
 	}
 
-	// Before a sub-worker runs: what the plan's earlier steps did, in its Context.
-	private static void PlanContextFor(string path, string instruction, string goal, IReadOnlyList<TodoItem> plan, int index, string here) {
+	// Most steps of a plan that may fail one after another before it stops.
+	private const int MaxFailuresInARow = 2;
+
+	// Why a plan's step didn't finish, in a line or two: the "AI stopped" line of its last output, else its end.
+	private static string WhyStepFailed(string path, int exitCode) {
+		try {
+			return WhyFailed(WorkerFile.Load(path).Commands.LastOrDefault(step => step.IsAi)?.LastOutput, exitCode);
+		}
+		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException) {
+			// Unknown: the exit code says it.
+		}
+
+		return $"exit code {exitCode}";
+	}
+
+	// Why an AI step didn't finish, from what it printed: its "AI stopped" line, else its last two lines.
+	internal static string WhyFailed(string? output, int exitCode) {
+		var lines = (output ?? "").ReplaceLineEndings("\n").Split('\n').Select(line => line.Trim()).Where(line => line.Length > 0).ToList();
+		var why = lines.LastOrDefault(line => line.StartsWith("AI stopped:", StringComparison.Ordinal))
+			?? string.Join(" / ", lines.TakeLast(2));
+
+		return why.Length == 0 ? $"exit code {exitCode}" : why.Length <= 300 ? why : why[..300] + "…";
+	}
+
+	// All the steps are tried: one more worker checks the result against the goal, repairs what is
+	// missing or wrong - the steps that didn't finish first - and says which steps have to be done
+	// again because of it (a "REDO: 3, 5" line); those run again, once. So a step that went wrong costs
+	// a repair at the end instead of stopping the plan, and what depends on it is redone after it
+	// exists. The steps it repaired are ticked. 0 when all went well, else the code of what didn't.
+	private async Task<(int ExitCode, string Summary)> FinishPlanAsync(WorkerCommand command, string instruction, string goal, List<TodoItem> plan, List<(int Number, string Why)> problems, AiPermissions permissions, StringBuilder summary, CancellationToken token) {
+		var here = Path.GetDirectoryName(Path.GetFullPath(workerPath!))!;
+
+		if (await UsageStopAsync(permissions, token) is { } why) {
+			Emit($"    stopped before the check: {why} (the cap is {permissions.StopAtPercent}%) - run this step again to check the result and repair it", true);
+			summary.AppendLine("Stopped before the check: the Claude usage is at the cap.");
+			return (UsageStoppedExitCode, summary.ToString());
+		}
+
+		string checkPath;
+
+		try {
+			checkPath = WorkerFile.CreatePlanCheck(workerPath!, WorkerFile.Load(workerPath!), PlanCheckInstruction(instruction, goal, plan, problems, here), goal);
+		}
+		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException) {
+			Emit($"    couldn't make the worker that checks the result: {exception.Message}", true);
+			summary.AppendLine("The check couldn't be made.");
+			return (problems.Count > 0 ? 1 : 0, summary.ToString());
+		}
+
+		Emit($"  ▶ check and repair: the result against the goal{(problems.Count == 0 ? "" : $" - {problems.Count} step{(problems.Count == 1 ? "" : "s")} to repair first")}", false);
+		var (checkExit, _) = await RunWorkersAsync("", null, token, only: [checkPath]);
+
+		if (checkExit != 0) {
+			summary.AppendLine($"The check and repair didn't finish (exit code {checkExit}).");
+
+			if (checkExit != UsageStoppedExitCode) {
+				Emit(checkExit == NeedsAnswersExitCode
+					? $"    stopped: the check is waiting on your answers - answer in its worker ({Path.GetFileNameWithoutExtension(checkPath)}), then run it again"
+					: $"    stopped: the check didn't finish (exit code {checkExit}) - the steps that didn't finish stay open: run this step again to try them and the check again", true);
+			}
+
+			return (checkExit, summary.ToString());
+		}
+
+		string reply = "";
+
+		try {
+			reply = WorkerFile.Load(checkPath).Commands.LastOrDefault(step => step.IsAi)?.LastOutput ?? "";
+		}
+		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException) {
+			// Its reply isn't known: the steps it was to redo are then worked out below.
+		}
+
+		// What the check did counts: the steps that hadn't finished were its job, and are ticked.
+		foreach (var (number, _) in problems) {
+			plan[number - 1].Done = true;
+		}
+
+		WorkerFile.SaveResult(workerPath!, -1, command);
+		summary.AppendLine(problems.Count == 0
+			? "Checked against the goal."
+			: $"Checked against the goal; repaired step{(problems.Count == 1 ? "" : "s")} {string.Join(", ", problems.Select(problem => problem.Number))}.");
+
+		var redo = TakeRedo(reply, plan.Count);
+
+		if (redo is null) {
+			// It didn't say: after a repaired step, everything that came after the first one is suspect.
+			redo = problems.Count == 0
+				? []
+				: Enumerable.Range(problems.Min(problem => problem.Number) + 1, plan.Count - problems.Min(problem => problem.Number)).Where(number => problems.All(problem => problem.Number != number)).ToList();
+
+			Emit($"    the check didn't say which steps to do again{(redo.Count == 0 ? "" : $" - doing the ones after step {problems.Min(problem => problem.Number)} again")}", false);
+		}
+
+		if (redo.Count == 0) {
+			Emit("    nothing has to be done again - the plan is done", false);
+			summary.AppendLine("Nothing had to be done again. The plan is done.");
+			return (0, summary.ToString());
+		}
+
+		Emit($"    done again because of the repair: step{(redo.Count == 1 ? "" : "s")} {string.Join(", ", redo)}", false);
+		summary.AppendLine($"Done again after the repair: step{(redo.Count == 1 ? "" : "s")} {string.Join(", ", redo)}.");
+
+		var note = reply.Length <= MaxRedoNote ? reply : reply[..MaxRedoNote] + " …";
+		var last = 0;
+
+		foreach (var number in redo) {
+			token.ThrowIfCancellationRequested();
+
+			if (await UsageStopAsync(permissions, token) is { } stopped) {
+				Emit($"    stopped before step {number} is done again: {stopped} (the cap is {permissions.StopAtPercent}%) - the steps left aren't run; run this step again to carry on", true);
+				summary.AppendLine($"Stopped before step {number} was done again: the Claude usage is at the cap.");
+				plan[number - 1].Done = false;
+				WorkerFile.SaveResult(workerPath!, -1, command);
+				return (UsageStoppedExitCode, summary.ToString());
+			}
+
+			var todo = plan[number - 1];
+			var path = Path.Combine(here, todo.SplitTo ?? "");
+
+			if (!File.Exists(path)) {
+				Emit($"    step {number} can't be done again: its worker isn't in this folder any more", true);
+				summary.AppendLine($"Step {number} couldn't be done again: its worker is gone.");
+				last = 1;
+				continue;
+			}
+
+			PlanContextFor(path, instruction, goal, plan, number - 1, here, note);
+			Emit($"  ↻ step {number} again: {todo.Text}", false);
+			var (code, _) = await RunWorkersAsync("", null, token, only: [path]);
+
+			if (code == 0) {
+				summary.AppendLine($"Step {number} done again.");
+				continue;
+			}
+
+			// Not finished the second time: open again, so a run again carries on with it.
+			todo.Done = false;
+			WorkerFile.SaveResult(workerPath!, -1, command);
+			summary.AppendLine($"Step {number} didn't finish when done again (exit code {code}).");
+			last = code;
+
+			if (code is UsageStoppedExitCode or NeedsAnswersExitCode or StoppedExitCode) {
+				Emit(code == UsageStoppedExitCode
+					? "    stopped: the Claude usage is at the cap - run this step again to carry on"
+					: $"    stopped: step {number} {(code == NeedsAnswersExitCode ? "is waiting on your answers" : "was stopped")} - run this step again to carry on", true);
+
+				return (code, summary.ToString());
+			}
+
+			Emit($"    step {number} didn't finish when done again (exit code {code}) - it stays open", true);
+		}
+
+		if (last == 0) {
+			Emit($"    the plan is done: {plan.Count} sub-worker{(plan.Count == 1 ? "" : "s")} finished, checked against the goal", false);
+			summary.AppendLine("The plan is done.");
+		}
+
+		return (last, summary.ToString());
+	}
+
+	// How much of the check's reply a step done again is shown.
+	private const int MaxRedoNote = 2500;
+
+	// The steps named on the "REDO: 3, 5" line of the check's reply: their numbers (1 to count, in order) -
+	// empty for "REDO: none" - or null when the reply has no such line. The last such line counts.
+	internal static List<int>? TakeRedo(string reply, int count) {
+		var matches = System.Text.RegularExpressions.Regex.Matches(reply, @"^[ \t>*_`#-]*REDO[ \t]*:[ \t]*(?<list>.*)$",
+			System.Text.RegularExpressions.RegexOptions.Multiline | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+		if (matches.Count == 0) {
+			return null;
+		}
+
+		return System.Text.RegularExpressions.Regex.Matches(matches[^1].Groups["list"].Value, @"\d+")
+			.Select(number => int.TryParse(number.Value, out var value) ? value : 0)
+			.Where(value => value >= 1 && value <= count)
+			.Distinct()
+			.Order()
+			.ToList();
+	}
+
+	// A step's saved output without the lines the runner wrote about itself ("sent to the Claude app's
+	// window ...", the tokens and cost line): what is left is what the AI said, and the notes about it.
+	private static string? WithoutRunnerLines(string? output) {
+		if (output is null) {
+			return null;
+		}
+
+		var kept = output.ReplaceLineEndings("\n").Split('\n').Where(line => {
+			var shown = line.Trim();
+			return !shown.StartsWith("sent to the Claude app's window", StringComparison.Ordinal)
+				&& !(shown.Contains(" tokens in, ", StringComparison.Ordinal) && shown.Contains(" out", StringComparison.Ordinal));
+		});
+
+		return string.Join("\n", kept).Trim();
+	}
+
+	// What the check-and-repair worker is asked: the task and the goal, how each step went, what they
+	// reported, and what to do - look at what is really there, repair it, and name the steps to redo.
+	private static string PlanCheckInstruction(string instruction, string goal, IReadOnlyList<TodoItem> plan, IReadOnlyList<(int Number, string Why)> problems, string here) {
+		var text = new StringBuilder("Check what the plan's steps made against the goal, and repair what is missing or wrong.\n\nThe whole task:\n")
+			.AppendLine(instruction.Trim())
+			.AppendLine().AppendLine("The goal - what success looks like:").AppendLine(goal.Trim())
+			.AppendLine().AppendLine("The plan, and how each step went:");
+
+		for (var number = 1; number <= plan.Count; number++) {
+			var problem = problems.FirstOrDefault(item => item.Number == number);
+
+			text.AppendLine($"{number}. {plan[number - 1].Text} - {(problem.Why is { } failed ? $"DID NOT FINISH: {failed}" : plan[number - 1].Done ? "finished" : "not run")}");
+		}
+
+		var used = 0;
+		var reports = new StringBuilder();
+
+		for (var number = 1; number <= plan.Count; number++) {
+			if (plan[number - 1].SplitTo is not { } name || problems.Any(item => item.Number == number)) {
+				continue;
+			}
+
+			string? report = null;
+
+			try {
+				report = WithoutRunnerLines(WorkerFile.Load(Path.Combine(here, name)).Commands.LastOrDefault(step => step.IsAi)?.LastOutput);
+			}
+			catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException) {
+				// Not known: the step is checked by looking.
+			}
+
+			if (string.IsNullOrWhiteSpace(report)) {
+				continue;
+			}
+
+			report = report.Length <= 700 ? report : report[..700] + " …";
+
+			if (used + report.Length > 4500) {
+				break;
+			}
+
+			used += report.Length;
+			reports.AppendLine($"Step {number}:").AppendLine(report);
+		}
+
+		if (reports.Length > 0) {
+			text.AppendLine().AppendLine("What the steps that finished said they did (their own words - check them, don't trust them):").Append(reports);
+		}
+
+		return text.AppendLine().AppendLine("What to do:")
+			.AppendLine("1. Look at what is really there now - the files, the folders, the results. For each step, check that what it was meant to make exists and is right, and that all of it fits the goal.")
+			.AppendLine("2. Repair what is missing or wrong yourself, now. That includes the work of any step that did not finish: do it. Make only what the plan and the goal ask for, and leave what is right as it is.")
+			.AppendLine("3. Only ask the user what you cannot settle by looking.")
+			.Append("4. Finish with a short wrap-up of what you checked and what you repaired. Then, on a line of its own just above any blocks, write REDO: and the numbers of the steps (from the plan above) whose work has to be done again because it was made before what you repaired existed, or because it is wrong - for example REDO: 3, 5. Name a step only if it really depends on what you repaired. If no step needs it, write REDO: none.")
+			.ToString();
+	}
+
+	// Before a sub-worker runs: what the plan's earlier steps did, in its Context. rerun: what the check
+	// said, when the step is being done again after a repair.
+	private static void PlanContextFor(string path, string instruction, string goal, IReadOnlyList<TodoItem> plan, int index, string here, string? rerun = null) {
 		var before = new List<(string Step, string? Result)>();
 
 		for (var number = 0; number < index; number++) {
@@ -3486,13 +4084,228 @@ public sealed class WorkerRunner(
 			before.Add((plan[number].Text, result));
 		}
 
-		var context = WorkerFile.PlanContext(instruction, goal, plan.Select(todo => todo.Text).ToList(), index, before);
+		var context = WorkerFile.PlanContext(instruction, goal, plan.Select(todo => todo.Text).ToList(), index, before, rerun);
 		WorkerFile.UpdateState(path, file => {
 			if (file.Commands.LastOrDefault(step => step.IsAi) is { } step) {
 				step.Context = context;
 			}
 		});
 	}
+	// --- an AI step of a worker that goes wrong ---------------------------------------------------------
+	// The same idea as in a plan (RunPlanAsync, FinishPlanAsync), for a worker run on its own: an AI step that
+	// didn't finish is noted and the commands after it still run; at the end a worker of its own looks at what
+	// is really there, does what that step should have done, and names the AI steps to do again (a REDO: line),
+	// which then run once more. Not for a command run on its own (▶, a reply), a plan's sub-workers or the
+	// check itself: those stop at the failure as they always did, and what ran them is told.
+
+	// A second pass over some of the commands (their numbers, from 1), and what the check said.
+	private sealed record RunAgain(IReadOnlySet<int> Only, string Note);
+
+	private bool RepairsAiSteps() {
+		return TrackState && workerPath is not null && ask is not null && ParentOf(workerPath) is null;
+	}
+
+	// The AI step that ran last was a plan (a goal, and sub-workers allowed): it checks and repairs its own
+	// steps (FinishPlanAsync), and stopped by its own rules when it stopped - the worker doesn't go on past it.
+	private bool ranPlan;
+
+	private static string LabelOf(WorkerCommand command) {
+		return command.IsVariable ? "Var" : command.IsFolder ? "Folder" : command.IsAi ? "AI" : command.IsWorker ? "Worker" : command.IsCall ? "Call" : "Command";
+	}
+
+	private static string HowItWent(int exitCode) {
+		return exitCode switch {
+			0 => "finished",
+			StoppedExitCode => "stopped",
+			NeedsAnswersExitCode => "waiting on your answers",
+			UsageStoppedExitCode => "stopped (Claude usage at the cap)",
+			_ => $"failed (exit code {exitCode})"
+		};
+	}
+
+	private static string Shorten(string text, int most) {
+		return text.Length <= most ? text : text[..most] + " …";
+	}
+
+	private const int MaxStepInstruction = 3000;
+
+	// The steps left open when the worker stops before its check: said, so they aren't forgotten.
+	private void Unrepaired(IReadOnlyList<(int Number, string Why)> problems) {
+		if (problems.Count > 0) {
+			Emit($"    not repaired: command{(problems.Count == 1 ? "" : "s")} {string.Join(", ", problems.Select(problem => problem.Number))} didn't finish - run this worker again to try {(problems.Count == 1 ? "it" : "them")} and the check again", true);
+		}
+	}
+
+	// What the worker's check is asked: which AI steps didn't finish (and what each was asked), how every
+	// command went, what the AI steps that finished said they did, and what to do - look at what is really
+	// there, repair it, and name the AI steps to do again.
+	internal static string WorkerCheckInstruction(string workerName, IReadOnlyList<WorkerCommand> commands, IReadOnlyList<string?> how, IReadOnlyList<(int Number, string Why)> problems) {
+		var text = new StringBuilder()
+			.AppendLine($"Check what the AI steps of the worker \"{workerName}\" made, and repair what is missing or wrong.")
+			.AppendLine()
+			.AppendLine("The worker ran its commands in order. An AI step that did not finish doesn't stop it, so the commands after it ran anyway - without what that step should have made.")
+			.AppendLine()
+			.AppendLine(problems.Count == 1 ? "This AI step did not finish:" : "These AI steps did not finish:");
+
+		foreach (var (number, why) in problems) {
+			var command = commands[number - 1];
+			text.AppendLine().AppendLine($"Step {number} - {why}").AppendLine("What it was asked:").AppendLine(Shorten(command.Render().Trim(), MaxStepInstruction));
+
+			if (!string.IsNullOrWhiteSpace(command.Goal)) {
+				text.AppendLine("The goal it was given:").AppendLine(command.Goal.Trim());
+			}
+		}
+
+		text.AppendLine().AppendLine("All the commands, and how each went:");
+
+		for (var number = 1; number <= commands.Count; number++) {
+			var command = commands[number - 1];
+			text.AppendLine($"{number}. {LabelOf(command)}> {Shorten(command.Render().Trim().ReplaceLineEndings(" "), 160)} - {how[number - 1] ?? "not run"}");
+		}
+
+		var used = 0;
+		var reports = new StringBuilder();
+
+		for (var number = 1; number <= commands.Count; number++) {
+			if (!commands[number - 1].IsAi || how[number - 1] != "finished" || WithoutRunnerLines(commands[number - 1].LastOutput) is not { Length: > 0 } report) {
+				continue;
+			}
+
+			report = Shorten(report, 700);
+
+			if (used + report.Length > 4500) {
+				break;
+			}
+
+			used += report.Length;
+			reports.AppendLine($"Step {number}:").AppendLine(report);
+		}
+
+		if (reports.Length > 0) {
+			text.AppendLine().AppendLine("What the AI steps that finished said they did (their own words - check them, don't trust them):").Append(reports);
+		}
+
+		return text.AppendLine().AppendLine("What to do:")
+			.AppendLine("1. Look at what is really there now - the files, the folders, the results. Check that what each AI step was meant to make exists and is right.")
+			.AppendLine("2. Repair what is missing or wrong yourself, now. That includes the work of every step that did not finish: do it. Make only what those steps asked for, and leave what is right as it is.")
+			.AppendLine("3. Only ask the user what you cannot settle by looking.")
+			.Append("4. Finish with a short wrap-up of what you checked and what you repaired. Then, on a line of its own just above any blocks, write REDO: and the numbers of the AI steps (from the list above) that have to be done again because they ran before what you repaired existed, or because what they made is wrong - for example REDO: 4, 6. Only AI steps can be done again; the other commands are not run again. Name a step only if it really depends on what you repaired. If none needs it, write REDO: none.")
+			.ToString();
+	}
+
+	// All the commands are tried and an AI step didn't finish: a worker of its own ("<this worker> - check and
+	// repair", made once and rewritten for every check) looks at what is really there, does what the steps that
+	// didn't finish should have, and names the AI steps to do again; those run once more with what it said. The
+	// steps it repaired are marked done. 0 when it all worked, else the code of what didn't.
+	private async Task<int> RepairAsync(IReadOnlyList<WorkerCommand> commands, string?[] how, List<(int Number, string Why)> problems, int lastCode, CancellationToken token) {
+		var first = commands[problems[0].Number - 1];
+		var permissions = PermissionsFor(first);
+
+		if (await UsageStopAsync(permissions, token) is { } why) {
+			Emit($"    stopped before the check: {why} (the cap is {permissions.StopAtPercent}%) - run this worker again to check the result and repair it", true);
+			Unrepaired(problems);
+			return UsageStoppedExitCode;
+		}
+
+		var workerName = Path.GetFileNameWithoutExtension(workerPath!);
+		var goals = string.Join(" ", problems.Select(problem => commands[problem.Number - 1].Goal).Where(item => !string.IsNullOrWhiteSpace(item)).Select(item => item!.Trim()));
+		string checkPath;
+
+		try {
+			checkPath = WorkerFile.CreatePlanCheck(workerPath!, WorkerFile.Load(workerPath!),
+				WorkerCheckInstruction(workerName, commands, how, problems),
+				goals.Length > 0 ? goals : $"What each AI step of \"{workerName}\" was asked to make exists and is right, and what the steps made fits together.");
+		}
+		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException) {
+			Emit($"    couldn't make the worker that checks the result: {exception.Message}", true);
+			Unrepaired(problems);
+			return 1;
+		}
+
+		var checkName = Path.GetFileNameWithoutExtension(checkPath);
+		Emit($"  ▶ check and repair: what the AI steps made - {problems.Count} step{(problems.Count == 1 ? "" : "s")} to repair first ({string.Join(", ", problems.Select(problem => problem.Number))})", false);
+		int checkExit;
+
+		// It looks where the step that failed did: that step's own project (a Folder part), else the worker's.
+		if (first.FolderText is not null) {
+			stepProject = ProjectOf(first).Project;
+		}
+
+		try {
+			(checkExit, _) = await RunWorkersAsync("", null, token, only: [checkPath]);
+		}
+		catch (WorkerPausedException) {
+			// It has questions for you: they wait in its own worker, and this one doesn't pause with it.
+			exiting = false;
+			pausedForYou = false;
+			Emit($"    stopped: the check is waiting on your reply - answer in its worker ({checkName}); the AI steps that may have to be done again aren't run until you run this worker again", true);
+			Unrepaired(problems);
+			return NeedsAnswersExitCode;
+		}
+		finally {
+			stepProject = null;
+		}
+
+		if (checkExit != 0) {
+			if (checkExit != UsageStoppedExitCode) {
+				Emit(checkExit == NeedsAnswersExitCode
+					? $"    stopped: the check is waiting on your answers - answer in its worker ({checkName}), then run this worker again"
+					: $"    stopped: the check didn't finish (exit code {checkExit}) - the AI steps that didn't finish stay as they are: run this worker again to try them and the check again", true);
+			}
+
+			Unrepaired(problems);
+			return checkExit;
+		}
+
+		var reply = "";
+
+		try {
+			reply = WorkerFile.Load(checkPath).Commands.LastOrDefault(step => step.IsAi)?.LastOutput ?? "";
+		}
+		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException) {
+			// Its reply isn't known: the steps to do again are then worked out below.
+		}
+
+		// What the check did counts: the steps that didn't finish were its job, and show as done.
+		foreach (var (number, _) in problems) {
+			var command = commands[number - 1];
+			Record(command, number - 1, $"{command.LastOutput}\n(repaired afterwards by the worker \"{checkName}\")", 0);
+			CommandFinished?.Invoke(number - 1);
+			how[number - 1] = "repaired by the check";
+		}
+
+		var redo = TakeRedo(reply, commands.Count);
+
+		if (redo is null) {
+			// It didn't say: after a repaired step, the AI steps that ran after the first one are suspect.
+			var from = problems.Min(problem => problem.Number);
+			redo = Enumerable.Range(from + 1, commands.Count - from).Where(number => commands[number - 1].IsAi && how[number - 1] == "finished").ToList();
+			Emit($"    the check didn't say which steps to do again{(redo.Count == 0 ? "" : $" - doing the AI steps after command {from} again")}", false);
+		}
+
+		// Only an AI step that ran this time, and wasn't given a pipe's output, can be done again.
+		var notAgain = redo.Where(number => !commands[number - 1].IsAi || how[number - 1] is null || number > 1 && commands[number - 2].Next == WorkerNext.Pipe).ToList();
+		redo = redo.Except(notAgain).ToList();
+
+		if (notAgain.Count > 0) {
+			Emit($"    not done again: command{(notAgain.Count == 1 ? "" : "s")} {string.Join(", ", notAgain)} - only AI steps that ran, and that weren't given a pipe's output, are done again; run {(notAgain.Count == 1 ? "it" : "them")} yourself if it depends on the repair", false);
+		}
+
+		if (redo.Count == 0) {
+			Emit("    nothing has to be done again - the worker is done", false);
+			return lastCode;
+		}
+
+		Emit($"    done again because of the repair: command{(redo.Count == 1 ? "" : "s")} {string.Join(", ", redo)}", false);
+		var again = await RunCommandsAsync(commands, token, again: new RunAgain(redo.ToHashSet(), string.IsNullOrWhiteSpace(reply) ? "(it gave no wrap-up)" : Shorten(reply.Trim(), MaxRedoNote)));
+
+		if (again == 0) {
+			Emit($"    the worker is done: {redo.Count} AI step{(redo.Count == 1 ? "" : "s")} done again after the repair", false);
+		}
+
+		return again == 0 ? lastCode : again;
+	}
+
 	// One command line. capture: keep stdout for the next command instead
 	// of showing it (errors are shown either way).
 	public async Task<(int ExitCode, string? Output)> RunOneAsync(string text, string? input, bool capture, CancellationToken token) {

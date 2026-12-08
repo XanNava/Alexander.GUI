@@ -1,5 +1,7 @@
 using System.ComponentModel;
 
+using Alexander.Gui.Panels.Database;
+
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
@@ -34,6 +36,35 @@ public class TreeEntry(string label) : INotifyPropertyChanged {
 		}
 	}
 
+	// The arrow in front of a row: ▸ closed, ▾ open, nothing when there's nothing to open. The row draws
+	// it itself - the tree's own arrow is hidden, and a click on this one is a click on the row, so it
+	// opens (and folds) exactly as a click on the folder's icon or name does. The panel keeps both
+	// flags in step with the node (RefreshArrows).
+	private bool isOpen;
+	private bool canOpen;
+
+	public bool IsOpen {
+		get => isOpen;
+		set {
+			if (isOpen != value) {
+				isOpen = value;
+				Raise(nameof(ArrowGlyph));
+			}
+		}
+	}
+
+	public bool CanOpen {
+		get => canOpen;
+		set {
+			if (canOpen != value) {
+				canOpen = value;
+				Raise(nameof(ArrowGlyph));
+			}
+		}
+	}
+
+	public string ArrowGlyph => !canOpen ? "" : isOpen ? "▾" : "▸";
+
 	// Files and folders keep a slot for their icon; headings don't.
 	public virtual Visibility IconVisibility => Visibility.Collapsed;
 
@@ -44,6 +75,14 @@ public class TreeEntry(string label) : INotifyPropertyChanged {
 	public virtual Visibility FilterVisibility => Visibility.Collapsed;
 	public virtual Visibility WorkerVisibility => Visibility.Collapsed;
 	public virtual string WorkerText => "";
+
+	// A symbol in the icon's place (a database's rows have no shell icon), and a few words at the row's
+	// right with a tooltip (a table's row count). Folders and files have neither.
+	public virtual string Glyph => "";
+	public virtual Visibility GlyphVisibility => Visibility.Collapsed;
+	public virtual string InfoText => "";
+	public virtual string? InfoTip => null;
+	public virtual Visibility InfoVisibility => Visibility.Collapsed;
 
 	protected void Raise(string name) {
 		PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
@@ -127,6 +166,9 @@ internal sealed class FoldersState {
 	// The "This PC" filter chip is unticked: the drives aren't in the tree.
 	public bool ThisPcHidden { get; set; }
 
+	// The "Alexander DB" filter chip is unticked: the application's own database isn't in the tree.
+	public bool AlexanderDbHidden { get; set; }
+
 	// The "active folder" filter: follows the current folder of the
 	// Send-to command window. Present in the list / shown in the tree.
 	public bool ActiveFilter { get; set; }
@@ -159,7 +201,7 @@ internal sealed class FolderFilter {
 // (/Volumes) and Linux (/media, /mnt, /run/media). All disk access runs
 // off the UI thread - enumeration can stall on network or sleeping drives.
 [Panel(Id, "Storage", Xaml = "Explorer/FoldersPanel.xaml", Dock = "left", Icon = 0xEDA2, Group = PanelGroup.System)]
-public sealed class FoldersPanel : PanelLogic {
+public sealed partial class FoldersPanel : PanelLogic {
 	public const string Id = "folders";
 	private const string StateKey = "folders";
 
@@ -168,6 +210,11 @@ public sealed class FoldersPanel : PanelLogic {
 
 	// Marks a row's + in the template, for OnRowTapped.
 	private const string AddTag = "folder-add";
+
+	// The row's own arrow (see TreeEntry.ArrowGlyph): its tag, and the room it keeps in front of the icon
+	// (the same for every row, so names line up whether or not there is something to open).
+	private const string ArrowTag = "folder-arrow";
+	private const double ArrowWidth = 16;
 
 	private sealed record TargetChoice(string Label, string? WindowId) {
 		public override string ToString() => Label;
@@ -295,7 +342,14 @@ public sealed class FoldersPanel : PanelLogic {
 		// Folders folding up (or the panel growing) never leaves the tree
 		// scrolled past its rows.
 		tree.SizeChanged += (_, _) => ClampTreeScroll();
-		tree.Collapsed += (_, _) => View.DispatcherQueue.TryEnqueue(ClampTreeScroll);
+		tree.Collapsed += (_, _) => {
+			View.DispatcherQueue.TryEnqueue(ClampTreeScroll);
+			QueueArrows();
+		};
+
+		// New rows (scrolling, opening a folder) come with the tree's own arrow: hidden again, and the
+		// row arrows brought in step. Does nothing - and so lays nothing out - once they are.
+		tree.LayoutUpdated += (_, _) => QueueArrows();
 		buttons = Part<StackPanel>("Buttons");
 		runRow = Part<Grid>("RunRow");
 		bottom = Part<StackPanel>("Bottom");
@@ -338,7 +392,13 @@ public sealed class FoldersPanel : PanelLogic {
 		// runs in "a" folder (Run, Set folder, New window) until it's one again.
 		selectToggle.Click += (_, _) => SetSelecting(selectToggle.IsChecked == true);
 		copyButton.Click += (_, _) => CopySelectedPathsAsync().Forget(Host, "Copying paths");
-		Part<Button>("AddFilter").Click += (_, _) => WithSelection(AddFilter);
+		Part<Button>("AddFilter").Click += (_, _) => {
+			if (SelectedDbFile is { } database) {
+				AddFilter(database);
+			} else {
+				WithSelection(AddFilter);
+			}
+		};
 
 		if (OptionalPart<Button>("FilterFold") is { } fold) {
 			fold.Click += (_, _) => {
@@ -349,9 +409,31 @@ public sealed class FoldersPanel : PanelLogic {
 		}
 
 		tree.Expanding += (_, e) => {
-			if (e.Node.Content is FolderEntry { IsFile: false } entry) {
-				EnsureLoadedAsync(e.Node, entry).Forget(Host, "Loading a folder");
+			if (e.Node.Content is DbEntry { IsDatabase: true } database) {
+				// A database not read yet fills in after it opened, as a folder does: opened once more when its rows are there.
+				var firstRead = database.Loading is null;
+				var load = EnsureDbLoadedAsync(e.Node, database);
+
+				if (firstRead) {
+					OpenOnceLoadedAsync(e.Node, load).Forget(Host, "Reading a database");
+				} else {
+					load.Forget(Host, "Reading a database");
+				}
+			} else if (e.Node.Content is FolderEntry { IsFile: false } entry) {
+				// A folder not read yet fills in after it opened, and filling it in folds it again (the
+				// reason the old arrow took two clicks): opened once more when its rows are there. A click
+				// reads the folder first (ExpandWhenLoadedAsync), so this is for the keyboard and the like.
+				var firstRead = entry.Loading is null;
+				var load = EnsureLoadedAsync(e.Node, entry);
+
+				if (firstRead) {
+					OpenOnceLoadedAsync(e.Node, load).Forget(Host, "Loading a folder");
+				} else {
+					load.Forget(Host, "Loading a folder");
+				}
 			}
+
+			QueueArrows();
 		};
 
 		tree.ItemInvoked += (_, e) => {
@@ -362,6 +444,18 @@ public sealed class FoldersPanel : PanelLogic {
 
 			if ((ctrl || shift) && (e.InvokedItem as TreeViewNode ?? tree.SelectedNode) is { Content: FolderEntry } clicked) {
 				PickWithModifier(clicked, ctrl, shift);
+				return;
+			}
+
+			// A database, or something it holds: shown in the Database panel, and opened or folded like a folder.
+			if ((e.InvokedItem as TreeViewNode ?? tree.SelectedNode) is { Content: DbEntry dbEntry } dbNode) {
+				OnDbInvoked(dbNode, dbEntry);
+				return;
+			}
+
+			// A heading (Filters, Bookmarks, This PC) opens and folds on a click as a folder does.
+			if ((e.InvokedItem as TreeViewNode ?? tree.SelectedNode) is { Content: TreeEntry and not FolderEntry, HasChildren: true } heading) {
+				heading.IsExpanded = !heading.IsExpanded;
 				return;
 			}
 
@@ -493,9 +587,13 @@ public sealed class FoldersPanel : PanelLogic {
 					rows.Add(new {
 						text = node.Content?.ToString(),
 						path = (node.Content as FolderEntry)?.Path,
+						database = (node.Content as DbEntry) is { } dbRow ? new { part = dbRow.Part.ToString(), file = dbRow.File, table = dbRow.Table, info = dbRow.Info, glyph = dbRow.Glyph } : null,
 						folder = node.Content is FolderEntry { IsFile: false },
 						expandable = node.HasChildren || node.HasUnrealizedChildren,
 						expanded = node.IsExpanded,
+						arrow = (node.Content as TreeEntry)?.ArrowGlyph,
+						builtInArrow = BuiltInArrowOf(item) is { } builtIn ? new { width = builtIn.ActualWidth, hitTest = builtIn.IsHitTestVisible, opacity = builtIn.Opacity, visibility = builtIn.Visibility.ToString() } : null,
+						arrowLeft = RowArrowOf(item) is { } own && top is not null ? own.TransformToVisual(top).TransformPoint(new Windows.Foundation.Point(0, 0)).X - bounds.X : (double?)null,
 						x = bounds.X,
 						y = bounds.Y,
 						w = bounds.Width,
@@ -575,15 +673,23 @@ public sealed class FoldersPanel : PanelLogic {
 				<Grid>
 					<Grid.ColumnDefinitions>
 						<ColumnDefinition Width="Auto" />
+						<ColumnDefinition Width="Auto" />
 						<ColumnDefinition Width="*" />
 						<ColumnDefinition Width="Auto" />
 					</Grid.ColumnDefinitions>
-					<Image Source="{Binding Content.Icon}" Width="{{x(folders.IconSize)}}" Height="{{x(folders.IconSize)}}"
+					<TextBlock Tag="{{ArrowTag}}" Text="{Binding Content.ArrowGlyph}" FontSize="{{x(folders.FontSize)}}"
+						Width="{{x(ArrowWidth)}}" TextAlignment="Center" Opacity="0.75" VerticalAlignment="Center" />
+					<Image Grid.Column="1" Source="{Binding Content.Icon}" Width="{{x(folders.IconSize)}}" Height="{{x(folders.IconSize)}}"
 						Margin="0,0,{{x(folders.IconSpacing)}},0" VerticalAlignment="Center"
 						Visibility="{{(icon ? "{Binding Content.IconVisibility}" : "Collapsed")}}" />
-					<TextBlock Grid.Column="1" Text="{Binding Content.Label}" FontSize="{{x(folders.FontSize)}}"
+					<TextBlock Grid.Column="1" Text="{Binding Content.Glyph}" FontSize="{{x(folders.FontSize)}}" Width="{{x(folders.IconSize)}}"
+						Margin="0,0,{{x(folders.IconSpacing)}},0" TextAlignment="Center" VerticalAlignment="Center"
+						Visibility="{Binding Content.GlyphVisibility}" />
+					<TextBlock Grid.Column="2" Text="{Binding Content.Label}" FontSize="{{x(folders.FontSize)}}"
 						VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-					<StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Spacing="4" Margin="4,0,0,0">
+					<StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center" Spacing="4" Margin="4,0,0,0">
+						<TextBlock Text="{Binding Content.InfoText}" FontSize="{{x(folders.FontSize - 1)}}" Opacity="0.6" VerticalAlignment="Center"
+							Visibility="{Binding Content.InfoVisibility}" ToolTipService.ToolTip="{Binding Content.InfoTip}" />
 						<TextBlock Text="{Binding Content.WorkerText}" FontSize="{{x(folders.FontSize - 1)}}" FontWeight="SemiBold"
 							Opacity="0.75" VerticalAlignment="Center" Visibility="{Binding Content.WorkerVisibility}"
 							ToolTipService.ToolTip="Workers (.wrk files) in this folder" />
@@ -610,6 +716,7 @@ public sealed class FoldersPanel : PanelLogic {
 				<Setter Property="MinHeight" Value="{{PanelKit.Xaml(folders.RowHeight)}}" />
 				<Setter Property="Padding" Value="{{PanelKit.Xaml(padding)}}" />
 				<Setter Property="HorizontalContentAlignment" Value="Stretch" />
+				<Setter Property="GlyphOpacity" Value="0" />
 			</Style>
 			""";
 	}
@@ -655,15 +762,17 @@ public sealed class FoldersPanel : PanelLogic {
 
 		Add("Show all filters", () => {
 			saved.ActiveFilterVisible = true;
+			saved.AlexanderDbHidden = false;
 			saved.Filters.ForEach(filter => filter.Visible = true);
 			FiltersChanged();
-		}, hasFilters);
+		});
 
 		Add("Hide all filters", () => {
 			saved.ActiveFilterVisible = false;
+			saved.AlexanderDbHidden = true;
 			saved.Filters.ForEach(filter => filter.Visible = false);
 			FiltersChanged();
-		}, hasFilters);
+		});
 
 		Add("Remove all filters", () => {
 			saved.ActiveFilter = false;
@@ -865,6 +974,20 @@ public sealed class FoldersPanel : PanelLogic {
 		// strip of tabs.
 		var chips = new WrapPanel { HorizontalSpacing = 4, VerticalSpacing = 3 };
 
+		// Alexander DB: the application's own state as a database - always one of the filters (no ✕);
+		// unticked, it is left out of the tree.
+		chips.Children.Add(FilterRow(
+			"Alexander DB",
+			"The application's own state as a database: its panels (a database for each), settings and keys. Rebuilt from the app whenever it is opened.",
+			!saved.AlexanderDbHidden,
+			visible => {
+				saved.AlexanderDbHidden = !visible;
+				Save();
+				RefreshMarks();
+				SyncFiltersAsync().Forget(Host, "Updating filters");
+			},
+			null));
+
 		// This PC: there (no ✕) unless the gear's Show this PC is hidden; unticked, the drives are
 		// left out of the tree.
 		if (Setting(ShowThisPcKey) != "off") {
@@ -900,7 +1023,7 @@ public sealed class FoldersPanel : PanelLogic {
 
 		foreach (var filter in saved.Filters) {
 			chips.Children.Add(FilterRow(
-				PanelKit.DisplayName(filter.Path),
+				FilterLabel(filter.Path),
 				filter.Path,
 				filter.Visible,
 				visible => {
@@ -975,6 +1098,13 @@ public sealed class FoldersPanel : PanelLogic {
 	}
 
 	private void AddFilter(string folder) {
+		// The Alexander database is always one: adding it shows it again.
+		if (IsAlexanderFile(folder)) {
+			saved.AlexanderDbHidden = false;
+			FiltersChanged();
+			return;
+		}
+
 		if (saved.Filters.FirstOrDefault(filter => SamePath(filter.Path, folder)) is { } existing) {
 			existing.Visible = true;
 		} else {
@@ -985,6 +1115,10 @@ public sealed class FoldersPanel : PanelLogic {
 	}
 
 	private void RemoveFilter(string folder) {
+		if (IsAlexanderFile(folder)) {
+			saved.AlexanderDbHidden = true;
+		}
+
 		saved.Filters.RemoveAll(filter => SamePath(filter.Path, folder));
 		FiltersChanged();
 	}
@@ -1000,13 +1134,18 @@ public sealed class FoldersPanel : PanelLogic {
 	private List<(string Path, string Label)> VisibleFilters() {
 		var shown = new List<(string Path, string Label)>();
 
+		// The application's own database is always one of the filters (its chip can be unticked).
+		if (!saved.AlexanderDbHidden) {
+			shown.Add((AlexanderStateDb.AlexanderFile, "Alexander"));
+		}
+
 		if (saved.ActiveFilter && saved.ActiveFilterVisible && activeFolder is { } active) {
 			shown.Add((active, $"Active · {PanelKit.DisplayName(active)}"));
 		}
 
 		foreach (var filter in saved.Filters.Where(filter => filter.Visible)) {
 			if (!shown.Any(existing => SamePath(existing.Path, filter.Path))) {
-				shown.Add((filter.Path, PanelKit.DisplayName(filter.Path)));
+				shown.Add((filter.Path, FilterLabel(filter.Path)));
 			}
 		}
 
@@ -1020,14 +1159,14 @@ public sealed class FoldersPanel : PanelLogic {
 		var version = ++filtersVersion;
 		var rootsAtStart = rootsVersion;
 		var wanted = VisibleFilters();
-		var existing = await Task.Run(() => wanted.Where(filter => Directory.Exists(filter.Path)).ToList());
+		var existing = await Task.Run(() => wanted.Where(filter => FilterExists(filter.Path)).ToList());
 
 		if (disposed || version != filtersVersion || rootsAtStart != rootsVersion) {
 			return;
 		}
 
 		var showFilters = existing.Count > 0 && ShowFilters;
-		var showNormal = !(saved.FiltersOnly && showFilters);
+		var showNormal = !FiltersOnlyApply(existing);
 
 		// The other roots come or go ("Only show filtered folders"): the whole tree.
 		if (showNormal != normalRootsShown) {
@@ -1081,7 +1220,11 @@ public sealed class FoldersPanel : PanelLogic {
 			return;
 		}
 
-		static string? KeyOf(TreeViewNode node) => node.Content is FolderEntry entry ? entry.Path + "\n" + entry.Label : null;
+		static string? KeyOf(TreeViewNode node) => node.Content switch {
+			FolderEntry entry => entry.Path + "\n" + entry.Label,
+			DbEntry { IsDatabase: true } database => database.File + "\n" + database.Label,
+			_ => null
+		};
 
 		var open = filtersRoot.IsExpanded;
 		var wanted = filters.Select(filter => filter.Path + "\n" + filter.Label).ToList();
@@ -1183,7 +1326,7 @@ public sealed class FoldersPanel : PanelLogic {
 		var (existingBookmarks, volumes, existingFilters) = await Task.Run(() => (
 			bookmarks.Where(Directory.Exists).ToList(),
 			FindVolumes(),
-			wanted.Where(filter => Directory.Exists(filter.Path)).ToList()));
+			wanted.Where(filter => FilterExists(filter.Path)).ToList()));
 
 		// A newer rebuild started while this one was waiting, or it closed.
 		if (disposed || version != rootsVersion) {
@@ -1196,7 +1339,7 @@ public sealed class FoldersPanel : PanelLogic {
 		looseFilters.Clear();
 		looseFiltersKey = "";
 		filtersRootShown = existingFilters.Count > 0 && ShowFilters;
-		normalRootsShown = !(saved.FiltersOnly && filtersRootShown);
+		normalRootsShown = !FiltersOnlyApply(existingFilters);
 
 		if (filtersRootShown && GroupFilters) {
 			FillFiltersRoot(existingFilters, reuse: false);
@@ -1297,11 +1440,22 @@ public sealed class FoldersPanel : PanelLogic {
 		return found;
 	}
 
-	private TreeViewNode CreateNode(string path, string? label = null) {
+	// pending: what the row still has to draw (its icon, its worker count) - given by a folder being opened, which
+	// holds its rows back until they are drawn (see LoadAsync). Rows made any other way are drawn as they come.
+	private TreeViewNode CreateNode(string path, string? label = null, List<PendingPart>? pending = null) {
+		// A database file (a filter can be one) is a row of its own kind.
+		if (IsDbPath(path)) {
+			return CreateDbNode(path, label);
+		}
+
 		var entry = new FolderEntry(path, label ?? PanelKit.DisplayName(path));
-		RequestIcon(entry);
+		RequestIcon(entry, pending);
 		UpdateMarks(entry);
-		CountWorkersAsync(entry).Forget(Host, "Counting workers");
+
+		var counting = CountWorkersAsync(entry);
+		counting.Forget(Host, "Counting workers");
+		pending?.Add(new PendingPart(null, counting));
+
 		return new TreeViewNode { Content = entry, HasUnrealizedChildren = true };
 	}
 
@@ -1318,6 +1472,8 @@ public sealed class FoldersPanel : PanelLogic {
 			foreach (var node in nodes) {
 				if (node.Content is FolderEntry { IsFile: false } entry) {
 					UpdateMarks(entry);
+				} else if (node.Content is DbEntry { IsDatabase: true } database) {
+					UpdateDbMark(database);
 				}
 
 				Walk(node.Children);
@@ -1357,14 +1513,15 @@ public sealed class FoldersPanel : PanelLogic {
 		}
 	}
 
-	private TreeViewNode CreateFileNode(string path) {
+	private TreeViewNode CreateFileNode(string path, List<PendingPart>? pending = null) {
 		var entry = new FolderEntry(path, Path.GetFileName(path), isFile: true);
-		RequestIcon(entry);
+		RequestIcon(entry, pending);
 		return new TreeViewNode { Content = entry };
 	}
 
-	// Loads in the background; a rebuild drops what's still pending.
-	private void RequestIcon(FolderEntry entry) {
+	// Loads in the background; a rebuild drops what's still pending. With pending, the icon is also listed there
+	// until it has arrived (one already known arrives at once, so it isn't listed at all).
+	private void RequestIcon(FolderEntry entry, List<PendingPart>? pending = null) {
 		var folders = style.Folders;
 
 		if (!folders.ShowIcons || !Host.IconsSupported) {
@@ -1374,7 +1531,63 @@ public sealed class FoldersPanel : PanelLogic {
 		// Pixels for the screen it's on, so icons stay sharp when scaled.
 		var size = (int)Math.Round(folders.IconSize * (View.XamlRoot?.RasterizationScale ?? 1));
 		icons ??= new CancellationTokenSource();
-		Host.RequestIcon(entry.Path, !entry.IsFile, size, icons.Token, image => entry.Icon = image);
+
+		var arrived = pending is null ? null : new TaskCompletionSource();
+
+		Host.RequestIcon(entry.Path, !entry.IsFile, size, icons.Token, image => {
+			entry.Icon = image;
+			arrived?.TrySetResult();
+		});
+
+		// An icon that didn't come in time last time (the shell had none to give: it never says so) isn't waited for again.
+		if (arrived is { Task.IsCompleted: false } && !iconsNotWaitedFor.Contains(entry.Path)) {
+			pending!.Add(new PendingPart(entry.Path, arrived.Task));
+		}
+	}
+
+	// --- opening a folder: its rows are drawn before they show --------------------------------------
+	// A folder's rows used to go into the tree as they were made, and what each draws came after: the icons
+	// (asked of the shell one at a time), the W count of workers, the arrow. The rows showed bare and filled in
+	// one by one. Now LoadAsync makes the rows off to the side, waits for the first screenful to have its icon
+	// and its count (RowsWait at most - a slow disk or a sleeping drive must not hold the folder shut), and
+	// only then puts them into the tree, where they show complete.
+
+	// One thing a row has still to draw. IconPath: the icon of that path (null for a count).
+	private sealed record PendingPart(string? IconPath, Task Task);
+
+	// Rows past these aren't waited for (they are below the fold, and a folder of thousands would take forever);
+	// they ask for their icons as before, behind the first ones.
+	private const int RowsWaitedFor = 60;
+	private static readonly TimeSpan RowsWait = TimeSpan.FromMilliseconds(800);
+
+	// Paths whose icon never arrived in time: the shell has none for them, or it was slow. Not waited for again.
+	private readonly HashSet<string> iconsNotWaitedFor = new(StringComparer.OrdinalIgnoreCase);
+
+	private async Task WaitForRowsAsync(List<PendingPart> pending) {
+		if (pending.All(part => part.Task.IsCompleted)) {
+			return;
+		}
+
+		static async Task Settled(Task task) {
+			try {
+				await task;
+			}
+			catch (Exception) {
+				// A count that failed is told to the panel by its own Forget; here it only stops being waited for.
+			}
+		}
+
+		var all = Task.WhenAll(pending.Select(part => Settled(part.Task)));
+		var giveUp = Task.Delay(RowsWait, icons?.Token ?? CancellationToken.None);
+
+		// Done - or a rebuild dropped the icons being asked for (nobody is late, the rows are gone).
+		if (await Task.WhenAny(all, giveUp) == all || giveUp.IsCanceled) {
+			return;
+		}
+
+		foreach (var part in pending.Where(part => part.IconPath is not null && !part.Task.IsCompleted)) {
+			iconsNotWaitedFor.Add(part.IconPath!);
+		}
 	}
 
 	// The folder last clicked without Shift: where a Shift+click's range starts.
@@ -1473,11 +1686,120 @@ public sealed class FoldersPanel : PanelLogic {
 		return entry.Loading ??= LoadAsync(node, entry);
 	}
 
+	// The folder was opened before its rows were read: they fill in, which folds it - opened again.
+	private async Task OpenOnceLoadedAsync(TreeViewNode node, Task load) {
+		await load;
+
+		if (!disposed && !node.IsExpanded) {
+			node.IsExpanded = true;
+		}
+	}
+
+	// --- the arrow in front of each row ----------------------------------------------------------
+	// The tree's own arrow opened a folder whose rows weren't read yet, which then folded again as they
+	// came in: two clicks. Each row now draws its own arrow (TreeEntry.ArrowGlyph, two glyphs that swap
+	// with the node's state) and the tree's is hidden, so the arrow is part of the row and a click on it
+	// is a click on the folder - the same path as its icon and name (ItemInvoked: pick it, open or fold it).
+
+	private bool arrowsQueued;
+
+	// At most one pass per turn of the UI thread, however many layouts and events ask.
+	private void QueueArrows() {
+		if (arrowsQueued || disposed) {
+			return;
+		}
+
+		arrowsQueued = true;
+
+		View.DispatcherQueue.TryEnqueue(() => {
+			arrowsQueued = false;
+
+			if (!disposed) {
+				RefreshArrows();
+			}
+		});
+	}
+
+	// Each shown row's arrow from its node (open? anything to open?), and the tree's own arrows hidden.
+	private void RefreshArrows() {
+		foreach (var node in VisibleNodes(tree.RootNodes)) {
+			if (node.Content is TreeEntry entry) {
+				entry.IsOpen = node.IsExpanded;
+				entry.CanOpen = node.HasChildren || node.HasUnrealizedChildren;
+			}
+		}
+
+		HideBuiltInArrows(tree);
+	}
+
+	private const string BuiltInArrowName = "ExpandCollapseChevron";
+
+	// The tree's arrow of every row there is now: no room, nothing to click, nothing to see (GlyphOpacity
+	// in the row style is the same for what's drawn). Rows made later are found on the next pass.
+	private static void HideBuiltInArrows(DependencyObject parent) {
+		var count = VisualTreeHelper.GetChildrenCount(parent);
+
+		for (var index = 0; index < count; index++) {
+			var child = VisualTreeHelper.GetChild(parent, index);
+
+			if (child is TreeViewItem item) {
+				if (BuiltInArrowOf(item) is { } arrow && (arrow.IsHitTestVisible || arrow.Width != 0 || arrow.Opacity != 0 || arrow.Visibility != Visibility.Collapsed)) {
+					arrow.IsHitTestVisible = false;
+					arrow.MinWidth = 0;
+					arrow.Width = 0;
+					arrow.Opacity = 0;
+					arrow.Visibility = Visibility.Collapsed;
+				}
+
+				continue;
+			}
+
+			HideBuiltInArrows(child);
+		}
+	}
+
+	// The arrow the row draws itself (the template's, marked with ArrowTag).
+	private static FrameworkElement? RowArrowOf(DependencyObject parent) {
+		var count = VisualTreeHelper.GetChildrenCount(parent);
+
+		for (var index = 0; index < count; index++) {
+			var child = VisualTreeHelper.GetChild(parent, index);
+
+			if (child is FrameworkElement { Tag: ArrowTag } own) {
+				return own;
+			}
+
+			if (RowArrowOf(child) is { } inside) {
+				return inside;
+			}
+		}
+
+		return null;
+	}
+
+	private static FrameworkElement? BuiltInArrowOf(DependencyObject parent) {
+		var count = VisualTreeHelper.GetChildrenCount(parent);
+
+		for (var index = 0; index < count; index++) {
+			var child = VisualTreeHelper.GetChild(parent, index);
+
+			if (child is FrameworkElement { Name: BuiltInArrowName } arrow) {
+				return arrow;
+			}
+
+			if (BuiltInArrowOf(child) is { } inside) {
+				return inside;
+			}
+		}
+
+		return null;
+	}
+
 	private async Task LoadAsync(TreeViewNode node, FolderEntry entry) {
 		var showHidden = settings.ShowHiddenFolders;
 		var showFiles = saved.ShowFiles;
 
-		var (folders, files, failed) = await Task.Run(() => {
+		var (folders, files, databases, failed) = await Task.Run(() => {
 			try {
 				var directory = new DirectoryInfo(entry.Path);
 				var options = ListOptions(showHidden);
@@ -1501,61 +1823,107 @@ public sealed class FoldersPanel : PanelLogic {
 				var fileList = showFiles
 					? directory
 						.EnumerateFiles("*", options)
+						.Where(file => !IsDbPath(file.Name))
 						.OrderBy(file => file.Name, StringComparer.OrdinalIgnoreCase)
 						.Select(file => file.FullName)
 						.Take(MaxFilesPerFolder + 1)
 						.ToList()
 					: [];
 
-				return (folderList.Zip(peeked).ToList(), fileList, false);
+				// Databases show in every folder (not only with "Show files"): a storage folder of their own kind.
+				var databaseList = directory
+					.EnumerateFiles("*" + DbSummary.Extension, options)
+					.Where(file => IsDbPath(file.Name))
+					.OrderBy(file => file.Name, StringComparer.OrdinalIgnoreCase)
+					.Select(file => file.FullName)
+					.Take(MaxFilesPerFolder)
+					.ToList();
+
+				return (folderList.Zip(peeked).ToList(), fileList, databaseList, false);
 			}
 			catch (Exception exception) when (
 				exception is UnauthorizedAccessException or IOException or System.Security.SecurityException) {
 
-				return (new List<(string, bool?)>(), new List<string>(), true);
+				return (new List<(string, bool?)>(), new List<string>(), new List<string>(), true);
 			}
 		});
 
 		trace?.Log($"Load '{entry.Path}' done: {folders.Count} folders, {files.Count} files, failed={failed}");
-		node.Children.Clear();
-		node.HasUnrealizedChildren = false;
 
 		if (failed) {
+			node.Children.Clear();
+			node.HasUnrealizedChildren = false;
 			node.Children.Add(new TreeViewNode { Content = new TreeEntry("(no access)") });
 			return;
 		}
 
+		// The rows are made off to the side and go into the node once drawn: icon, worker count and arrow.
+		var rows = new List<TreeViewNode>();
 		var unknown = new List<TreeViewNode>();
+		var pending = new List<PendingPart>();
+
+		// Only the first screenful is waited for; the rest ask for their icons as they always did.
+		List<PendingPart>? Waited() => rows.Count < RowsWaitedFor ? pending : null;
 
 		foreach (var (folder, hasEntries) in folders) {
-			var child = CreateNode(folder);
+			var child = CreateNode(folder, pending: Waited());
 
 			// Unchecked yet: keep the arrow until the check below says otherwise.
 			child.HasUnrealizedChildren = hasEntries ?? true;
+
+			// The arrow is there from the first frame, not brought in after the layout (QueueArrows).
+			if (child.Content is TreeEntry made) {
+				made.CanOpen = child.HasUnrealizedChildren;
+			}
 
 			if (hasEntries is null) {
 				unknown.Add(child);
 			}
 
-			node.Children.Add(child);
+			rows.Add(child);
+		}
+
+		foreach (var database in databases) {
+			var made = CreateDbNode(database);
+
+			if (made.Content is TreeEntry shown) {
+				shown.CanOpen = made.HasUnrealizedChildren;
+			}
+
+			rows.Add(made);
 		}
 
 		foreach (var file in files.Take(MaxFilesPerFolder)) {
-			node.Children.Add(CreateFileNode(file));
+			rows.Add(CreateFileNode(file, Waited()));
 		}
 
 		if (files.Count > MaxFilesPerFolder) {
-			node.Children.Add(new TreeViewNode { Content = new TreeEntry($"(more than {MaxFilesPerFolder} files - not all shown)") });
+			rows.Add(new TreeViewNode { Content = new TreeEntry($"(more than {MaxFilesPerFolder} files - not all shown)") });
+		}
+
+		await WaitForRowsAsync(pending);
+
+		if (disposed) {
+			return;
+		}
+
+		node.Children.Clear();
+		node.HasUnrealizedChildren = false;
+
+		foreach (var row in rows) {
+			node.Children.Add(row);
 		}
 
 		if (unknown.Count > 0) {
 			PeekRemainingAsync(unknown, showHidden, showFiles).Forget(Host, "Checking folders");
 		}
+
+		QueueArrows();
 	}
 
 	// The subfolders LoadAsync ran out of time for, checked in batches so
 	// arrows on empty folders disappear without holding anything up.
-	private static async Task PeekRemainingAsync(List<TreeViewNode> nodes, bool showHidden, bool showFiles) {
+	private async Task PeekRemainingAsync(List<TreeViewNode> nodes, bool showHidden, bool showFiles) {
 		foreach (var batch in nodes.Chunk(50)) {
 			var paths = batch.Select(node => ((FolderEntry)node.Content).Path).ToList();
 			var results = await Task.Run(() => paths.Select(path => HasEntries(path, showHidden, showFiles)).ToList());
@@ -1566,6 +1934,9 @@ public sealed class FoldersPanel : PanelLogic {
 					batch[index].HasUnrealizedChildren = false;
 				}
 			}
+
+			// An empty folder loses its arrow.
+			QueueArrows();
 		}
 	}
 
@@ -1577,9 +1948,11 @@ public sealed class FoldersPanel : PanelLogic {
 			var directory = new DirectoryInfo(folder);
 			var options = ListOptions(showHidden);
 
+			// A database counts too: it is a storage folder in the tree, with or without "Show files".
 			return showFiles
 				? directory.EnumerateFileSystemInfos("*", options).Any()
-				: directory.EnumerateDirectories("*", options).Any();
+				: directory.EnumerateDirectories("*", options).Any()
+					|| directory.EnumerateFiles("*" + DbSummary.Extension, options).Any(file => IsDbPath(file.Name));
 		}
 		catch (Exception exception) when (
 			exception is UnauthorizedAccessException or IOException or System.Security.SecurityException) {
@@ -1917,7 +2290,17 @@ public sealed class FoldersPanel : PanelLogic {
 			source = VisualTreeHelper.GetParent(source);
 		}
 
-		if (source is not TreeViewItem item || tree.NodeFromContainer(item) is not { Content: FolderEntry entry } node) {
+		if (source is not TreeViewItem item || tree.NodeFromContainer(item) is not { } node) {
+			return;
+		}
+
+		if (node.Content is DbEntry dbEntry) {
+			ShowDbMenu(item, e, node, dbEntry);
+			e.Handled = true;
+			return;
+		}
+
+		if (node.Content is not FolderEntry entry) {
 			return;
 		}
 

@@ -24,6 +24,7 @@ namespace Alexander.Gui.Panels.Explorer;
 // arrives later; a header's count, size and fold change as files stream in.
 public sealed class FileListItem(string path, string name, string location, string size, string modified, long bytes = 0) : INotifyPropertyChanged {
 	private ImageSource? icon;
+	private Brush? highlight;
 	private bool collapsed;
 	private int count;
 	private long totalBytes;
@@ -50,6 +51,17 @@ public sealed class FileListItem(string path, string name, string location, stri
 			if (icon != value) {
 				icon = value;
 				Raise(nameof(Icon));
+			}
+		}
+	}
+
+	// A tint behind a file something just made (PanelKeys.Created); null for every other row.
+	public Brush? Highlight {
+		get => highlight;
+		set {
+			if (!ReferenceEquals(highlight, value)) {
+				highlight = value;
+				Raise(nameof(Highlight));
 			}
 		}
 	}
@@ -217,6 +229,10 @@ internal sealed class FilesState {
 
 	// File types folded into one line (".cab", "" for none), lower case.
 	public List<string> CollapsedTypes { get; set; } = [];
+
+	// The tab bar's lock: this panel stays on LockedFolder whatever the shared folder does.
+	public bool Locked { get; set; }
+	public string? LockedFolder { get; set; }
 }
 
 // Files - logic. Lists the files in the folder picked in the Folders panel
@@ -252,7 +268,7 @@ public sealed class FilesPanel : PanelLogic {
 
 		return $$"""
 			<DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
-				<Grid ColumnSpacing="{{x(files.ColumnSpacing)}}">
+				<Grid Background="{Binding Highlight}" ColumnSpacing="{{x(files.ColumnSpacing)}}">
 					<Grid.ColumnDefinitions>
 						<ColumnDefinition Width="*" />
 						<ColumnDefinition Width="{{x(files.SizeColumnWidth)}}" />
@@ -424,20 +440,166 @@ public sealed class FilesPanel : PanelLogic {
 			}
 		}
 
+		// A locked panel stays where it is: none of these move it (see Lock below).
 		Host.Shared.Posted += key => {
+			if (locked) {
+				return;
+			}
+
 			if (key == SharedKeys.ExplorerFolder && Host.Shared.Read<string>(key) is { Length: > 0 } picked) {
 				OnExplorerFolderChanged(picked);
 			} else if (key == PanelKeys.Reveal && PathRequest.Read(Host, key) is { } shown && File.Exists(shown)) {
 				Reveal(shown);
+			} else if (key == PanelKeys.Created && Host.Shared.Read<string[]>(key) is { Length: > 0 } made) {
+				ShowCreated(made);
 			}
 		};
 
-		ShowFolder(Host.Shared.Read<string>(SharedKeys.ExplorerFolder));
+		// Locked last time: back on the folder it was locked to, not the shared one.
+		locked = saved.Locked && saved.LockedFolder is { Length: > 0 };
+		ShowFolder(locked ? saved.LockedFolder : Host.Shared.Read<string>(SharedKeys.ExplorerFolder));
 
-		// Opened just now to show a file (it wasn't there to be told).
+		if (locked) {
+			return;
+		}
+
+		// Opened just now to show a file, or files something just made (it wasn't there to be told).
 		if (PathRequest.Read(Host, PanelKeys.Reveal, freshOnly: true) is { } asked && File.Exists(asked)) {
 			Reveal(asked);
 		}
+
+		if (Host.Shared.Read<long>(PanelKeys.CreatedAt) is > 0 and var postedAt
+			&& DateTime.UtcNow - new DateTime(postedAt, DateTimeKind.Utc) < TimeSpan.FromSeconds(5)
+			&& Host.Shared.Read<string[]>(PanelKeys.Created) is { Length: > 0 } fresh) {
+
+			ShowCreated(fresh);
+		}
+	}
+
+	// --- the lock (tab bar, beside the gear) --------------------------------------------------------
+	// Unlocked, this panel follows the folder the others pick (Folders' pick, a revealed file, files something
+	// just made). Locked, it stays on the folder it was locked on - what is posted meanwhile doesn't move it -
+	// and kept so across restarts. Going around in it yourself (Up, a double-clicked folder) still works, and
+	// the folder you get to is the one it is locked on. Unlocking shows the current shared folder at once.
+
+	private bool locked;
+
+	private void SetLocked(bool on) {
+		if (on == locked || (on && folder is null)) {
+			return;
+		}
+
+		locked = on;
+		saved.Locked = on;
+		saved.LockedFolder = on ? folder : null;
+		Save();
+
+		// Back to following: where everyone else is now.
+		if (!on && Host.Shared.Read<string>(SharedKeys.ExplorerFolder) is { Length: > 0 } current) {
+			OnExplorerFolderChanged(current);
+		}
+
+		LockChanged();
+	}
+
+	// The tab bar draws the lock again (filled in once the interface has it - see the lock overrides).
+	public override bool? IsLocked => locked;
+
+	public override string LockTip => locked
+		? "Locked to this folder - click to unlock and follow the current folder again"
+		: "Following the current folder - click to lock this panel to the folder it shows";
+
+	public override void ToggleLock() {
+		SetLocked(!locked);
+	}
+
+	private void LockChanged() {
+		RaiseToolsChanged();
+	}
+
+	// --- files something just made (PanelKeys.Created) ----------------------------------------------
+	// Their folder shown, the files picked (the list goes to picking-several, so "Copy paths" has them all) and
+	// tinted, until the folder changes.
+
+	private HashSet<string> madeFiles = [];
+	private bool pickMade;   // the listing under way is to pick them (once)
+	private Brush? madeBrush;
+
+	private void ShowCreated(string[] paths) {
+		if (locked) {
+			return;
+		}
+
+		var existing = paths.Where(File.Exists).ToList();
+
+		if (existing.Count == 0 || Path.GetDirectoryName(existing[0]) is not { } parent) {
+			return;
+		}
+
+		var sameFolder = folder is not null && PanelKit.SamePath(folder, parent, Host.PathComparison);
+
+		// A different folder clears the tint (ShowFolder); the listing that follows puts it on these.
+		if (!sameFolder) {
+			ShowFolder(parent);
+		}
+
+		madeFiles = new HashSet<string>(existing, StringComparer.FromComparison(Host.PathComparison));
+		pickMade = true;
+
+		// The folder was showing already: list it again, to take in what is new.
+		if (sameFolder) {
+			Rescan();
+		}
+	}
+
+	// The accent colour, see-through: behind a row it reads as "this one's new".
+	private Brush? MadeBrush() {
+		if (madeBrush is null && Host.Theme.Accent is SolidColorBrush accent) {
+			madeBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(70, accent.Color.R, accent.Color.G, accent.Color.B));
+		}
+
+		return madeBrush;
+	}
+
+	// The scan is done: pick and show what was made.
+	private void SelectMade() {
+		if (!pickMade || madeFiles.Count == 0) {
+			return;
+		}
+
+		pickMade = false;
+		var found = new List<FileListItem>();
+
+		foreach (var (header, members) in groups.Values) {
+			var these = members.Where(file => madeFiles.Contains(file.Path)).ToList();
+
+			if (these.Count > 0 && header.IsCollapsed) {
+				Fold(header, collapse: false);
+			}
+
+			found.AddRange(these);
+		}
+
+		if (found.Count == 0) {
+			return;
+		}
+
+		SetSelecting(true);
+		syncingSelection = true;
+
+		try {
+			list.SelectedItems.Clear();
+
+			foreach (var file in found) {
+				list.SelectedItems.Add(file);
+			}
+		}
+		finally {
+			syncingSelection = false;
+		}
+
+		list.ScrollIntoView(found[0]);
+		UpdateCopyButton();
 	}
 
 	public override void Dispose() {
@@ -457,6 +619,7 @@ public sealed class FilesPanel : PanelLogic {
 		var previous = style;
 		style = Host.Style<PanelStyle>();
 		var theme = Host.Theme;
+		madeBrush = null;
 
 		folderLabel.Foreground = theme.Muted;
 		status.Foreground = theme.Muted;
@@ -561,6 +724,18 @@ public sealed class FilesPanel : PanelLogic {
 	}
 
 	private void ShowFolder(string? path) {
+		// Another folder: the tint of what was made goes (ShowCreated puts it back on, once this is called).
+		if (folder is null || path is null || !PanelKit.SamePath(folder, path, Host.PathComparison)) {
+			madeFiles = [];
+			pickMade = false;
+		}
+
+		// Locked: wherever you go yourself is where it is locked now.
+		if (locked && path is not null && saved.LockedFolder != path) {
+			saved.LockedFolder = path;
+			Save();
+		}
+
 		folder = path;
 		folderLabel.Text = path ?? "";
 		ToolTipService.SetToolTip(folderLabel, path);
@@ -644,6 +819,7 @@ public sealed class FilesPanel : PanelLogic {
 				: $"{count:N0} files, {groups.Count:N0} types - ▾ on a type's row folds it";
 
 			SelectPending(final: true);
+			SelectMade();
 		}
 		catch (OperationCanceledException) {
 			// Superseded (another folder, depth or filter), Stop, or closed.
@@ -781,6 +957,10 @@ public sealed class FilesPanel : PanelLogic {
 	// --- file types ------------------------------------------------------
 
 	private void AddToGroup(FileListItem file) {
+		if (madeFiles.Count > 0 && madeFiles.Contains(file.Path)) {
+			file.Highlight = MadeBrush();
+		}
+
 		if (types.Add(file) is { } newHeader) {
 			newHeader.Toggle = new ActionCommand(() => Fold(newHeader, !newHeader.IsCollapsed));
 			RequestHeaderIcon(newHeader, file);

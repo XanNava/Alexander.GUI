@@ -9,6 +9,7 @@
   box under the output (optional, shown while the step waits on you):
   ReplyRow, ReplyBox, ReplySend. What the AI says is left to do (optional):
   TodoRow, TodoToggle (folds it), TodoArrow, TodoHeader, TodoList (one row per step, built in code), TodoContinue.
+  What the AI says you have to download (optional): DownloadRow, DownloadHeader, DownloadList (one row per address, built in code).
   An AI step's end goal (optional): GoalRow (shown for AI steps), GoalBox.
   An AI step's settings (optional): StepSettings (the gear, at the end of its line) and SettingsRow (the line it shows, built in code).
   An AI step's versions (optional): VersionRow, VersionPick, VersionNew;
@@ -219,7 +220,8 @@
     <!-- What the AI says is still left to do - things it couldn't do itself.
          Tick a step when it's done; the list goes back with the step's next
          ask. Carry on asks it to do what it can of the open ones. -->
-    <Border x:Name="TodoRow" Grid.Row="5" Visibility="Collapsed" CornerRadius="3" Padding="4,2"
+    <StackPanel Grid.Row="5" Spacing="2">
+    <Border x:Name="TodoRow" Visibility="Collapsed" CornerRadius="3" Padding="4,2"
             BorderBrush="#3794FF" BorderThickness="1">
       <StackPanel Spacing="3">
         <Grid>
@@ -242,6 +244,18 @@
         <StackPanel x:Name="TodoList" Spacing="4" />
       </StackPanel>
     </Border>
+
+    <!-- What the AI says you have to download (a ```downloads block): one row each, built in code
+         (DownloadList) - a tick box, the address and Open, which opens it in the browser. Alexander
+         downloads nothing itself. Optional: older visuals have none. -->
+    <Border x:Name="DownloadRow" Visibility="Collapsed" CornerRadius="3" Padding="4,2"
+            BorderBrush="#B084F5" BorderThickness="1">
+      <StackPanel Spacing="3">
+        <TextBlock x:Name="DownloadHeader" Text="⬇ To download" FontWeight="SemiBold" FontSize="12" Foreground="#B084F5" />
+        <StackPanel x:Name="DownloadList" Spacing="4" />
+      </StackPanel>
+    </Border>
+    </StackPanel>
 
     <!-- The files the AI made or changed (its file tools), newest first, the
          latest per file; a click shows one in Folders / Files. Built in code

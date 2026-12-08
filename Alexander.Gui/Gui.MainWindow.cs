@@ -31,6 +31,9 @@ internal sealed class MainWindow : IWorkbench {
 	// Hot-loaded panels (Alexander.Gui.Panels): visuals and logic reload while running.
 	private readonly PanelCatalog hotPanels = new(BuildDefaults.PanelsProject);
 
+	// The phone app's gateway (stable) and its link to the hot PhoneApi; see Gui.Phone.Wiring.cs.
+	private PhoneWiring? phone;
+
 	private CommandPanel? lastActive;
 	private bool layoutBuilt;
 	private bool starting;
@@ -38,6 +41,7 @@ internal sealed class MainWindow : IWorkbench {
 	// Sleep mode by itself: the last time the user typed, clicked, scrolled or moved the mouse in
 	// Alexander, and whether the sleep now on is an automatic one (input ends it; see CheckAutoSleep).
 	private ToggleButton? sleepButton;
+	private RecordButton? recordButton;   // Record, left of the sleep button
 	private DateTimeOffset lastInput = DateTimeOffset.Now;
 	private bool autoSleeping;
 	private bool resetLayout;
@@ -83,10 +87,23 @@ internal sealed class MainWindow : IWorkbench {
 		root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 		Grid.SetRow(dock.Main, 1);
 
-		// The menu, with sleep mode at its top right.
+		// The menu, with Record and sleep mode at its top right.
 		var top = new Grid();
 		top.Children.Add(menu);
-		top.Children.Add(BuildSleepButton());
+
+		recordButton = new RecordButton(() => Theme, ShowCreatedFiles, ShowFolderInFiles);
+		var sleep = BuildSleepButton();
+		sleep.HorizontalAlignment = HorizontalAlignment.Right;
+		sleep.Margin = new Thickness(0);
+
+		top.Children.Add(new StackPanel {
+			Orientation = Orientation.Horizontal,
+			HorizontalAlignment = HorizontalAlignment.Right,
+			VerticalAlignment = VerticalAlignment.Center,
+			Spacing = 6,
+			Margin = new Thickness(0, 0, 10, 0),
+			Children = { recordButton.Element, sleep }
+		});
 		// Behind everything: the glass's frosting and grain (Settings > Diffuse).
 		glass.IsHitTestVisible = false;
 		Grid.SetRowSpan(glass, 2);
@@ -105,6 +122,9 @@ internal sealed class MainWindow : IWorkbench {
 		root.AddHandler(UIElement.PointerMovedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, e) => UserInput(e.OriginalSource)), true);
 		root.AddHandler(UIElement.PointerWheelChangedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, e) => UserInput(e.OriginalSource)), true);
 		root.AddHandler(UIElement.KeyDownEvent, new Microsoft.UI.Xaml.Input.KeyEventHandler((_, e) => UserInput(e.OriginalSource)), true);
+
+		// What the user does, for the screen recorder's input log (floating windows attach themselves).
+		InputTap.Attach(root);
 
 		ApplyTheme();
 		Diagnostics.DialogRoot = () => root.XamlRoot;
@@ -173,6 +193,7 @@ internal sealed class MainWindow : IWorkbench {
 		hotPanels.StatusChanged += FillPanelsMenu;
 		hotPanels.InterfaceChanged += change => OfferRestartAsync(change).Forget("Offering to restart");
 		hotPanels.Start();
+		phone = new PhoneWiring(this, hotPanels);
 
 		// A Shell source saved: rebuild-check, then restart the Shells when idle.
 		shellUpdates.Changed += () => OfferShellRestartAsync().Forget("Offering to restart the Shells");
@@ -345,6 +366,7 @@ internal sealed class MainWindow : IWorkbench {
 
 	private void ApplyToAll() {
 		ApplyTheme();
+		recordButton?.ApplyTheme();
 		dock.RenderAll();
 
 		// Each command window also forwards the new theme and metrics to
@@ -387,6 +409,38 @@ internal sealed class MainWindow : IWorkbench {
 				}
 			}
 		}
+	}
+
+	// --- files made by the GUI, shown in Files -----------------------------------------------------
+	// "explorer.created" (string[] of paths) is what the Files panels take to show new files: an unlocked one
+	// goes to their folder and picks and tints them (Panels\Explorer\FilesPanel). "explorer.created.at" (UTC
+	// ticks, posted first) lets a Files panel that was closed - and is opened now - tell it is still news.
+	// Any code can post them for any file it makes; the recorder does, for its video, playlist and input log.
+	internal const string CreatedKey = "explorer.created";
+	internal const string CreatedAtKey = "explorer.created.at";
+
+	private void ShowCreatedFiles(IReadOnlyList<string> files) {
+		if (shuttingDown || files.Count == 0) {
+			return;
+		}
+
+		hotPanels.Shared.Post(CreatedAtKey, DateTime.UtcNow.Ticks);
+		hotPanels.Shared.Post(CreatedKey, files.ToArray());
+		ShowHotPanel(HotPanelIds.Files);
+	}
+
+	// The folder as the one every unlocked Files panel shows (what the Folders panel's pick does).
+	private void ShowFolderInFiles(string folder) {
+		try {
+			Directory.CreateDirectory(folder);
+		}
+		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) {
+			Diagnostics.Report("Showing the recordings folder", exception, quiet: true);
+			return;
+		}
+
+		hotPanels.Shared.Post(Alexander.Gui.Panels.SharedKeys.ExplorerFolder, folder);
+		ShowHotPanel(HotPanelIds.Files);
 	}
 
 	// Sleep mode (SleepMode): on, working time stops being counted.
@@ -499,6 +553,13 @@ internal sealed class MainWindow : IWorkbench {
 		// Hardware > Storage: the drives, their fill and their folders (the Folders panel, titled Storage).
 		var hardware = new MenuBarItem { Title = "Hardware" };
 		hardware.Items.Add(MenuEntry("Storage", () => ShowTool(PanelKinds.Explorer)));
+
+		// Hardware > Audio > Playback / Recording: the sound devices and their values (hot panels, Panels\Hardware\AudioPanel.cs).
+		var audio = new MenuFlyoutSubItem { Text = "Audio" };
+		audio.Items.Add(MenuEntry("Playback", () => ShowHotPanel("hardware.audio.playback")));
+		audio.Items.Add(MenuEntry("Recording", () => ShowHotPanel("hardware.audio.recording")));
+		hardware.Items.Add(audio);
+
 		view.Items.Add(serviceViewsMenu);
 		view.Items.Add(panelsMenu);
 
@@ -1411,9 +1472,16 @@ internal sealed class MainWindow : IWorkbench {
 		window.Title = "Alexander - closing…";
 		autoRefresh.Stop();
 		UsageLog.Beat(final: true);
+
+		// A recording still running is finished (its playlist closed) before the window goes - but not waited for long.
+		if (recordButton is { IsRecording: true } recording) {
+			await Task.WhenAny(recording.StopAsync(), Task.Delay(TimeSpan.FromSeconds(10)));
+		}
+
 		styleWatcher.Dispose();
 		stateRequests.Dispose();
 		restartRequests.Dispose();
+		phone?.Dispose();
 		link.Dispose();
 		shellUpdates.Dispose();
 		hotPanels.Dispose();

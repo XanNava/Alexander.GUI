@@ -88,7 +88,7 @@ public sealed partial class DatabasePanel : PanelLogic {
 
 	public override bool CanRefresh => true;
 
-	public override Task RefreshAsync(CancellationToken cancellationToken) => RefreshInfoAsync();
+	public override Task RefreshAsync(CancellationToken cancellationToken) => RefreshDatabaseAsync();
 
 	// --- starting up ------------------------------------------------------------------------
 
@@ -129,7 +129,7 @@ public sealed partial class DatabasePanel : PanelLogic {
 		openDb.Click += (_, _) => ShowOpenMenu(openDb);
 		saveDb.Click += (_, _) => Do(SaveAsync, "Saving");
 		saveDbAs.Click += (_, _) => Do(SaveAsAsync, "Saving a copy");
-		reloadDb.Click += (_, _) => Do(RefreshInfoAsync, "Reading the database");
+		reloadDb.Click += (_, _) => Do(RefreshDatabaseAsync, "Reading the database");
 		addTable.Click += (_, _) => Do(() => DesignTableAsync(null), "Adding the table");
 		editColumns.Click += (_, _) => Do(() => DesignTableAsync(CurrentTable), "Changing the table");
 		dropTable.Click += (_, _) => Do(DropTableAsync, "Dropping the table");
@@ -168,6 +168,9 @@ public sealed partial class DatabasePanel : PanelLogic {
 			if (key == SharedKeys.ExplorerFolder && !disposed) {
 				OnStorageFolder();
 			}
+			else if (key == PanelKeys.OpenDatabase) {
+				OnOpenRequest();
+			}
 		};
 
 		pickedFolder = Host.Shared.Read<string>(SharedKeys.ExplorerFolder) is { Length: > 0 } picked ? picked : null;
@@ -178,14 +181,26 @@ public sealed partial class DatabasePanel : PanelLogic {
 		ShowTab(tab, load: false);
 		UpdateButtons();
 
-		Do(() => OpenFileAsync(DatabaseInFolder(pickedFolder) ?? state.File), "Opening the database");
+		// Opened just now to show a database picked in Folders (it wasn't there to be told): that one.
+		if (DatabaseRequest.Read(Host, freshOnly: true) is { } asked) {
+			Do(() => OpenRequestAsync(asked), "Opening the database");
+		}
+		else {
+			Do(() => OpenFileAsync(DatabaseInFolder(pickedFolder) ?? state.File), "Opening the database");
+		}
 	}
 
 	// A Shell becoming ready is what the first open may have been waiting for.
 	private void OnHostChanged() {
 		if (retryOpen && Host.CommandWindows.Any(window => window.IsReady)) {
 			retryOpen = false;
-			Do(() => OpenFileAsync(DatabaseInFolder(pickedFolder) ?? state.File), "Opening the database");
+
+			if (pendingRequest is { } request) {
+				Do(() => OpenRequestAsync(request), "Opening the database");
+			}
+			else {
+				Do(() => OpenFileAsync(DatabaseInFolder(pickedFolder) ?? state.File), "Opening the database");
+			}
 		}
 	}
 
@@ -254,6 +269,7 @@ public sealed partial class DatabasePanel : PanelLogic {
 		}
 
 		pickedFolder = folder;
+		requestedFile = null;
 
 		if (DatabaseInFolder(folder) is { } database) {
 			if (file is null || !PanelKit.SamePath(database, file, Host.PathComparison)) {
@@ -374,8 +390,9 @@ public sealed partial class DatabasePanel : PanelLogic {
 
 		if (open) {
 			var name = info!.Name.Length > 0 ? info.Name : Path.GetFileNameWithoutExtension(info.File);
-			var elsewhere = pickedFolder is not null && !IsInPickedFolder(info.File) ? $"   (Storage folder {PanelKit.DisplayName(pickedFolder)} has no database)" : "";
-			dbTitle.Text = $"{name}  ·  {PanelKit.DisplayName(info.File)}  ·  {info.Tables.Count} tables, {rows:N0} rows{elsewhere}";
+			var elsewhere = pickedFolder is not null && !IsInPickedFolder(info.File) && !IsRequested(info.File) ? $"   (Storage folder {PanelKit.DisplayName(pickedFolder)} has no database)" : "";
+			var rebuilt = info.Kind is not null ? "   (made from the app's state: ⟳ rebuilds it, edits aren't kept)" : "";
+			dbTitle.Text = $"{name}  ·  {PanelKit.DisplayName(info.File)}  ·  {info.Tables.Count} tables, {rows:N0} rows{elsewhere}{rebuilt}";
 		}
 		else {
 			dbTitle.Text = info is null ? "Opening…" : "No database open";
@@ -404,14 +421,17 @@ public sealed partial class DatabasePanel : PanelLogic {
 	private void UpdateButtons() {
 		var open = info?.Exists == true;
 		var hasTable = open && CurrentTable is not null;
-		saveDb.IsEnabled = open;
+
+		// A database made from the application's state is looked at, not changed: it is written over by the next rebuild.
+		var editable = open && info?.Kind is null;
+		saveDb.IsEnabled = editable;
 		saveDbAs.IsEnabled = open;
-		addTable.IsEnabled = open;
-		editColumns.IsEnabled = hasTable;
-		dropTable.IsEnabled = hasTable;
-		addRow.IsEnabled = hasTable;
-		editRow.IsEnabled = hasTable && selectedIds.Count > 0;
-		deleteRow.IsEnabled = hasTable && selectedIds.Count > 0;
+		addTable.IsEnabled = editable;
+		editColumns.IsEnabled = hasTable && editable;
+		dropTable.IsEnabled = hasTable && editable;
+		addRow.IsEnabled = hasTable && editable;
+		editRow.IsEnabled = hasTable && editable && selectedIds.Count > 0;
+		deleteRow.IsEnabled = hasTable && editable && selectedIds.Count > 0;
 		tableBox.IsEnabled = open;
 	}
 

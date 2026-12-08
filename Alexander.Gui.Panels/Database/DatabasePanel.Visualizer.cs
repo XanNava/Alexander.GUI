@@ -118,7 +118,7 @@ public sealed partial class DatabasePanel {
 			return known;
 		}
 
-		ResetFan(currentTable ?? info?.Tables.FirstOrDefault()?.Name ?? "");
+		ResetFan(DefaultFanRoot());
 		return file is not null && state.Fans.TryGetValue(file, out var made) ? made : [];
 	}
 
@@ -239,6 +239,12 @@ public sealed partial class DatabasePanel {
 
 	private static float Diameter(double unit) => (float)Math.Clamp(unit * 0.62, 64, 120);
 
+	// The bubbles to place: the fan's tables (each Diameter wide).
+	private List<FanItem> FanItems(List<FanNode> fan, float unit) {
+		var radius = Diameter(unit) / 2;
+		return [.. fan.Select(node => new FanItem(node.Table, node.Parent, radius))];
+	}
+
 	private void FitFan() {
 		var fan = Fan();
 		var viewW = Math.Max(200, fanScroll.ActualWidth - 8);
@@ -247,8 +253,8 @@ public sealed partial class DatabasePanel {
 		var best = 60.0;
 
 		for (var unit = 260.0; unit >= 60; unit -= 5) {
-			var placed = FanLayout.Compute(fan, (float)unit, stagger);
-			var (left, top, right, bottom) = FanLayout.Bounds(placed, Diameter(unit) / 2 + 24);
+			var placed = FanLayout.Compute(FanItems(fan, (float)unit), (float)unit, stagger);
+			var (left, top, right, bottom) = FanLayout.Bounds(placed, 44);
 			best = unit;
 
 			if (right - left <= viewW && bottom - top <= viewH) {
@@ -283,10 +289,10 @@ public sealed partial class DatabasePanel {
 		updatingFan = false;
 
 		var unit = (float)state.Unit;
-		var placed = FanLayout.Compute(fan, unit, Setting("stagger") != "off");
+		var placed = FanLayout.Compute(FanItems(fan, unit), unit, Setting("stagger") != "off");
 		var diameter = Diameter(unit);
 		var radius = diameter / 2;
-		var (left, top, right, bottom) = FanLayout.Bounds(placed, radius + 24);
+		var (left, top, right, bottom) = FanLayout.Bounds(placed, 44);
 		var contentW = right - left + 40;
 		var contentH = bottom - top + 40;
 		var width = Math.Max(contentW, fanScroll.ActualWidth - 4);
@@ -299,11 +305,15 @@ public sealed partial class DatabasePanel {
 		var inFan = new HashSet<string>(placed.Select(placement => placement.Table), StringComparer.OrdinalIgnoreCase);
 		var drawn = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+		// Every bubble (for the labels to keep clear of), and the labels placed so far.
+		var circles = placed.Select(placement => (at[placement.Table], placement.Radius)).ToList();
+		var taken = new List<LabelBox>();
+
 		// Lines first (so the bubbles cover their ends): each parent to each child.
 		foreach (var placement in placed.Where(placement => placement.Parent is not null)) {
 			var parent = placement.Parent!;
 			var references = Between(parent, placement.Table);
-			Edge(parent, at[parent], placement.Table, at[placement.Table], radius, references, dashed: references.Count == 0, label: true);
+			Edge(parent, at[parent], placement.Table, at[placement.Table], radius, references, dashed: references.Count == 0, label: true, circles: circles, taken: taken);
 			drawn.Add(Key(parent, placement.Table));
 		}
 
@@ -327,7 +337,7 @@ public sealed partial class DatabasePanel {
 
 	// A line from one bubble's middle to another's, with an arrow for each reference (ending at the
 	// table that is pointed at) and, on request, the columns' names halfway.
-	private void Edge(string nameA, Vector2 from, string nameB, Vector2 to, float radius, List<RelationInfo> references, bool dashed, bool label) {
+	private void Edge(string nameA, Vector2 from, string nameB, Vector2 to, float radius, List<RelationInfo> references, bool dashed, bool label, IReadOnlyList<(Vector2 Centre, float Radius)>? circles = null, List<LabelBox>? taken = null) {
 		var theme = Host.Theme;
 		var line = new Line { X1 = from.X, Y1 = from.Y, X2 = to.X, Y2 = to.Y, Stroke = theme.Muted, StrokeThickness = dashed ? 1.25 : 2, Opacity = dashed ? 0.7 : 0.9 };
 
@@ -364,18 +374,33 @@ public sealed partial class DatabasePanel {
 		}
 
 		var text = references.Count == 0 ? "no reference" : string.Join(", ", references.Select(relation => relation.Column));
-		var middle = (from + to) / 2;
 
-		var tag = new Border {
-			Background = theme.Surface,
-			Padding = new Thickness(4, 1, 4, 1),
-			CornerRadius = new CornerRadius(3),
-			Child = new TextBlock { Text = text, FontSize = 10, Foreground = theme.Muted, FontStyle = references.Count == 0 ? Windows.UI.Text.FontStyle.Italic : Windows.UI.Text.FontStyle.Normal }
+		// The text stands off the line on an underline of its own, joined to the line by a 45 degree leader (FanLabels).
+		var ink = LabelBrush();
+
+		var words = new TextBlock {
+			Text = text,
+			FontSize = 11,
+			FontWeight = FontWeights.SemiBold,
+			Foreground = ink,
+			Padding = new Thickness(2, 0, 2, 1),
+			FontStyle = references.Count == 0 ? Windows.UI.Text.FontStyle.Italic : Windows.UI.Text.FontStyle.Normal
 		};
 
-		Canvas.SetLeft(tag, middle.X - (text.Length * 5.6 + 10) / 2);
-		Canvas.SetTop(tag, middle.Y - 9);
-		fanCanvas.Children.Add(tag);
+		words.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+		var size = new Vector2(words.DesiredSize.Width > 1 ? (float)words.DesiredSize.Width : text.Length * 6.5f + 4, words.DesiredSize.Height > 1 ? (float)words.DesiredSize.Height : 15f);
+		var place = FanLabels.Place(from, to, radius, radius, size, circles ?? [], taken ?? []);
+
+		fanCanvas.Children.Add(new Line { X1 = place.Anchor.X, Y1 = place.Anchor.Y, X2 = place.Elbow.X, Y2 = place.Elbow.Y, Stroke = ink, StrokeThickness = 1.5 });
+		fanCanvas.Children.Add(new Line { X1 = place.Elbow.X, Y1 = place.Elbow.Y, X2 = place.End.X, Y2 = place.End.Y, Stroke = ink, StrokeThickness = 1.5 });
+		Canvas.SetLeft(words, place.Text.X);
+		Canvas.SetTop(words, place.Text.Y);
+		fanCanvas.Children.Add(words);
+	}
+
+	// The colour of the words on the lines: stands out from the bubbles' own text and the muted lines, light or dark.
+	private SolidColorBrush LabelBrush() {
+		return new SolidColorBrush(Host.Theme.IsDark ? Windows.UI.Color.FromArgb(255, 255, 214, 102) : Windows.UI.Color.FromArgb(255, 150, 70, 0));
 	}
 
 	private void Bubble(FanPlacement placement, Vector2 centre, float diameter, bool root) {

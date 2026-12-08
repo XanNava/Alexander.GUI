@@ -38,6 +38,10 @@ internal sealed class DockHost : UserControl {
 	private static readonly string GearGlyph = ((char)0xE713).ToString();
 	private static readonly string OutputGlyph = ((char)0xE8FD).ToString();
 
+	// Segoe MDL2 Assets: Lock, Unlock (a panel's lock, next to its gear).
+	private static readonly string LockedGlyph = ((char)0xE72E).ToString();
+	private static readonly string UnlockedGlyph = ((char)0xE785).ToString();
+
 	private readonly record struct DropTarget(TabGroup Group, DockZone Zone, Rect Area, int? Index, IPanel? StackOn = null);
 
 	// A group's tab in the strip: its stack and its tabs, in tab order.
@@ -99,6 +103,11 @@ internal sealed class DockHost : UserControl {
 		layer.Children.Add(content);
 		layer.Children.Add(overlay);
 		Content = layer;
+
+		// A floating window's input counts for the screen recorder's input log too (the main window's root has it).
+		if (!isMain) {
+			InputTap.Attach(this);
+		}
 
 		// A panel's refresh / gear changed: its group's tab bar shows it.
 		Loaded += (_, _) => PanelTools.Changed += OnPanelToolsChanged;
@@ -178,6 +187,16 @@ internal sealed class DockHost : UserControl {
 			tools is { CanRefresh: true },
 			tools is { IsRefreshing: true },
 			tools is { IsRefreshing: true } ? "Refreshing…" : "Refresh");
+
+		// The lock, between refresh and the gear: only for a panel that has one (the Files panel's).
+		var lockButton = Tool("lock", LockedGlyph, showing => showing.ToggleLock());
+		var locked = tools is { HasLock: true, IsLocked: true };
+
+		Show(lockButton, tools is { HasLock: true }, locked, tools is { HasLock: true } ? tools.LockTip : "");
+
+		if (lockButton.Content is FontIcon lockIcon) {
+			lockIcon.Glyph = locked ? LockedGlyph : UnlockedGlyph;
+		}
 
 		Show(
 			Tool("gear", GearGlyph, showing => showing.ToggleSettings()),

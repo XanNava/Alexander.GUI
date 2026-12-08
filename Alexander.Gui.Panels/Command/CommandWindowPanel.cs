@@ -43,6 +43,7 @@ public sealed class OutputLine(CommandLine source, string text, Brush brush, Win
 			if (shownText != value) {
 				shownText = value;
 				PropertyChanged?.Invoke(this, new(nameof(Text)));
+				PropertyChanged?.Invoke(this, new(nameof(NameTip)));
 			}
 		}
 	}
@@ -142,6 +143,7 @@ public sealed class OutputLine(CommandLine source, string text, Brush brush, Win
 		set {
 			depth = value;
 			PropertyChanged?.Invoke(this, new(nameof(Indent)));
+			PropertyChanged?.Invoke(this, new(nameof(NameRoom)));
 		}
 	}
 
@@ -398,9 +400,33 @@ public sealed class OutputLine(CommandLine source, string text, Brush brush, Win
 
 			cells = value;
 			PropertyChanged?.Invoke(this, new(nameof(Cells)));
+
+			foreach (var name in new[] { nameof(NameRoom), nameof(NameTip), nameof(NameGripVisibility), nameof(NameGripMargin), nameof(NameGripBrush) }) {
+				PropertyChanged?.Invoke(this, new(name));
+			}
+
 			Notify();
 		}
 	}
+
+	// A row with columns (a worker, the ledger, the sum row, the + line): its name ends where its first column starts,
+	// so a long name is cut there with an ellipsis and never runs into the columns. Any other row's text goes as
+	// far as it needs. The name starts after the row's indent and the fold slot (20 + 4), and a few pixels are
+	// left before the column.
+	public double NameRoom => Cells is null ? double.PositiveInfinity : Math.Max(0, cellsLeft - scrollX + nameScrollX - Depth * 18 - 24 - 8);
+
+	// The whole name, for the hover (a cut one can't be read otherwise) - on a worker's heading only.
+	public string? NameTip => Cells is not null && WorkerPath is not null && !IsWorkerOutput ? Text : null;
+
+	// The ledger (the header line) has a grip at the right edge of the names column, as its cells have at theirs:
+	// drag it to make the names wider or narrower (Tag "namegrip"; the panel acts on it).
+	private bool IsLedgerRow => Cells is { Count: > 0 } first && first[0].IsLedger;
+
+	public Visibility NameGripVisibility => IsLedgerRow ? Visibility.Visible : Visibility.Collapsed;
+
+	public Thickness NameGripMargin => new(Math.Max(0, cellsLeft - scrollX - 8), 0, 0, 0);
+
+	public Brush? NameGripBrush => Cells is { Count: > 0 } first ? first[0].GripBrush : null;
 
 	public string ErrorText => $"ERR {Errors:N0}";
 
@@ -438,7 +464,7 @@ public sealed class OutputLine(CommandLine source, string text, Brush brush, Win
 
 		(cellsLeft, slotsLeft, errLeft, scrollX, nameScrollX) = (cells, slots, err, scroll, names);
 
-		foreach (var name in new[] { nameof(Indent), nameof(CellsMargin), nameof(SlotsMargin), nameof(ErrMargin), nameof(ChipsWidth), nameof(ChipsMargin) }) {
+		foreach (var name in new[] { nameof(Indent), nameof(CellsMargin), nameof(SlotsMargin), nameof(ErrMargin), nameof(ChipsWidth), nameof(ChipsMargin), nameof(NameRoom), nameof(NameGripMargin) }) {
 			PropertyChanged?.Invoke(this, new(name));
 		}
 	}
@@ -746,6 +772,7 @@ public sealed class CommandWindowPanel : PanelLogic {
 		WireOutputArea();
 		HookWorkers();
 		HookColumnDrag();
+		WatchListScroll();
 		HookTimes();
 		HookSystem();
 
@@ -1427,7 +1454,7 @@ public sealed class CommandWindowPanel : PanelLogic {
 				return;
 			}
 
-			var text = WorkerHeading(ListName(path), info.Disabled, depth, info.Summary);
+			var text = WorkerHeading(WorkerLabel(path), info.Disabled, depth, info.Summary);
 			OutputLine heading;
 
 			if (kept.TryGetValue("h|" + path, out var keptHeading)) {
@@ -1801,6 +1828,43 @@ public sealed class CommandWindowPanel : PanelLogic {
 	// a sub-worker's too ("Test package… - New worker", not just "New worker").
 	private static string ListName(string path) {
 		return Path.GetFileNameWithoutExtension(path);
+	}
+
+	// How many letters of its step a sub-worker's file name keeps before the … (WorkerFile.CreatePlanStep and Split), and
+	// the most a label shows of a step.
+	private const int StepNameLetters = 40;
+	private const int MaxLabelChars = 400;
+
+	// What a worker is called in the table: its file name - except a sub-worker made from a step (a plan's, a split TODO),
+	// whose file name has only the first 40 letters of the step and ends in "…": its label gives the whole step, so the
+	// text fills its column and the column cuts it with its own … where the column ends (a wider column shows more). The
+	// step is its AI step's instruction as it stands (read with the prompt rows, cached by the file's write time). A
+	// worker whose name no longer starts its step (renamed, its step edited) keeps its file name. Only what is shown
+	// changes: renaming, opening and running go by the file's path, never by this label.
+	private string WorkerLabel(string path) {
+		var name = ListName(path);
+
+		if (!name.EndsWith('…')) {
+			return name;
+		}
+
+		// The step as the file name was made from it: file name characters out, spaces collapsed.
+		var invalid = Path.GetInvalidFileNameChars();
+		var step = new string(WorkerPrompt(path).Trim().Select(character => invalid.Contains(character) ? ' ' : character).ToArray());
+		step = string.Join(' ', step.Split(' ', StringSplitOptions.RemoveEmptyEntries));
+
+		if (step.Length <= StepNameLetters) {
+			return name;
+		}
+
+		var kept = step[..StepNameLetters].TrimEnd();
+		var stem = name[..^1];
+
+		if (!stem.EndsWith(kept, StringComparison.Ordinal)) {
+			return name;
+		}
+
+		return stem[..^kept.Length] + (step.Length <= MaxLabelChars ? step : step[..MaxLabelChars].TrimEnd() + "…");
 	}
 
 	// What's remembered as open: a worker by its path, its Output by "path|output".
@@ -2545,7 +2609,7 @@ public sealed class CommandWindowPanel : PanelLogic {
 				continue;
 			}
 
-			heading.Text = WorkerHeading(ListName(heading.WorkerPath!), info.Disabled, heading.Depth, info.Summary);
+			heading.Text = WorkerHeading(WorkerLabel(heading.WorkerPath!), info.Disabled, heading.Depth, info.Summary);
 			info.Summary.Stats = Workers.WorkerLog.StatsOf(heading.WorkerPath!, GapCap);
 			ApplySummary(heading, info.Summary);
 			workerInfos[heading] = (info.Disabled, info.Summary);
@@ -2723,6 +2787,10 @@ public sealed class CommandWindowPanel : PanelLogic {
 	// was saved as numbers reads back the same), as TableColumns keeps them.
 	internal sealed class ColumnWidthsState {
 		public Dictionary<string, double> Widths { get; set; } = [];
+
+		// The names column (the worker names, before the columns above) as dragged; null: automatic - as wide as the
+		// longest name, as far as the panel has room.
+		public double? Names { get; set; }
 	}
 
 	// The workers table's columns and their sizing (Shared\TableView.cs: the same grips as every TableView): its own
@@ -2738,11 +2806,18 @@ public sealed class CommandWindowPanel : PanelLogic {
 	private double dragFromX;
 	private double dragFromWidth;
 
+	// The names column (the worker names, left of the columns) is dragged by the ledger's first grip: it counts as column -1.
+	private const int NamesColumn = -1;
+
 	private void HookColumnDrag() {
-		OutputCell? GripAt(object source) {
+		int? GripAt(object source) {
 			for (var at = source as DependencyObject; at is not null and not ListViewItem; at = VisualTreeHelper.GetParent(at)) {
 				if (at is FrameworkElement { Tag: "colgrip", DataContext: OutputCell cell }) {
-					return cell;
+					return cell.Column;
+				}
+
+				if (at is FrameworkElement { Tag: "namegrip" }) {
+					return NamesColumn;
 				}
 			}
 
@@ -2750,13 +2825,13 @@ public sealed class CommandWindowPanel : PanelLogic {
 		}
 
 		output.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, e) => {
-			if (GripAt(e.OriginalSource) is not { } cell || !e.GetCurrentPoint(output).Properties.IsLeftButtonPressed) {
+			if (GripAt(e.OriginalSource) is not { } pressed || !e.GetCurrentPoint(output).Properties.IsLeftButtonPressed) {
 				return;
 			}
 
-			dragColumn = cell.Column;
+			dragColumn = pressed;
 			dragFromX = e.GetCurrentPoint(output).Position.X;
-			dragFromWidth = cell.Width;
+			dragFromWidth = pressed == NamesColumn ? columnsAt.Cells : workerColumnSet.WidthOf(pressed);
 			output.CapturePointer(e.Pointer);
 			e.Handled = true;
 		}), handledEventsToo: true);
@@ -2769,8 +2844,17 @@ public sealed class CommandWindowPanel : PanelLogic {
 			// The columns start at the left and a grip is at a column's right edge: dragging it right widens the
 			// column (the ones to its right move right), left narrows it (they move left).
 			var moved = e.GetCurrentPoint(output).Position.X - dragFromX;
-			workerColumnSet.Resize(column, dragFromWidth + moved);
-			LayoutWorkerCells();
+
+			if (column == NamesColumn) {
+				// The names: only where the columns start changes (they and what they cover move; nothing is made again).
+				ColumnWidths.Names = Math.Round(Math.Max(MinNameColumn, dragFromWidth + moved));
+				PlaceColumns();
+			}
+			else {
+				workerColumnSet.Resize(column, dragFromWidth + moved);
+				LayoutWorkerCells();
+			}
+
 			e.Handled = true;
 		}), handledEventsToo: true);
 
@@ -2790,8 +2874,16 @@ public sealed class CommandWindowPanel : PanelLogic {
 		// Double-click a grip: that column fits its widest value again; again, it closes to a sliver; again, it opens
 		// (as in every TableView).
 		output.AddHandler(UIElement.DoubleTappedEvent, new DoubleTappedEventHandler((_, e) => {
-			if (GripAt(e.OriginalSource) is { } cell) {
-				workerColumnSet.FitOrClose(cell.Column);
+			if (GripAt(e.OriginalSource) is { } grip) {
+				if (grip == NamesColumn) {
+					// The names: back to automatic - as wide as the longest name, as far as the panel has room.
+					ColumnWidths.Names = null;
+					columnsStart = null;
+				}
+				else {
+					workerColumnSet.FitOrClose(grip);
+				}
+
 				Host.SaveState(ColumnWidthsKey, ColumnWidths);
 				LayoutWorkerCells();
 				e.Handled = true;
@@ -2906,7 +2998,10 @@ public sealed class CommandWindowPanel : PanelLogic {
 		var nameEnd = 0.0;
 
 		foreach (var named in workerRows.Where(candidate => (candidate.WorkerPath is not null && !candidate.IsWorkerOutput) || ReferenceEquals(candidate, workerLedger) || ReferenceEquals(candidate, workerSum))) {
-			nameEnd = Math.Max(nameEnd, 8 + named.Depth * 18 + 24 + named.Text.Length * charWidth);
+			// A worker counts by its file name, not its label (a sub-worker's label is its whole step, which may be
+			// far longer): the automatic width is what the names always were, and a wider column shows more of a label.
+			var chars = named.WorkerPath is { } worker ? TerminalGroups.WorkerPrefix.Length + ListName(worker).Length : named.Text.Length;
+			nameEnd = Math.Max(nameEnd, 8 + named.Depth * 18 + 24 + chars * charWidth);
 		}
 
 		columnsNameEnd = nameEnd + 16;
@@ -2988,6 +3083,9 @@ public sealed class CommandWindowPanel : PanelLogic {
 	// like a database table's: the whole sheet together (sheetOffset, up to sheetMax), by the bar under the
 	// output (SheetScroll), Shift+wheel, a tilt wheel or dragging a row.
 	private const double MinNames = 160;
+
+	// The narrowest a dragged names column gets (the fold arrow and a few letters).
+	private const double MinNameColumn = 56;
 	private double columnsNameEnd = 300;
 	private double columnsTotal;
 	private double columnsBeforeCost;
@@ -3013,7 +3111,12 @@ public sealed class CommandWindowPanel : PanelLogic {
 		sheetView = Math.Max(0, output.ActualWidth - 40);
 		var key = (Math.Round(output.ActualWidth), Math.Round(columnsNameEnd));
 
-		if (columnsStart is null || columnsStartKey != key) {
+		if (ColumnWidths.Names is { } dragged) {
+			// The names column was dragged to a width: it stays that wide (whatever the panel's, the table scrolls).
+			columnsStart = Math.Max(MinNameColumn, dragged);
+			columnsStartKey = key;
+		}
+		else if (columnsStart is null || columnsStartKey != key) {
 			var start = columnsNameEnd;
 
 			if (output.ActualWidth > 0 && columnsTotal > 0) {
@@ -3440,7 +3543,7 @@ public sealed class CommandWindowPanel : PanelLogic {
 		new PanelSetting(ClaudeAppKey, "Claude app", "on", [
 			new PanelSettingChoice("on", "Use its window when it's open", "AI steps and TL;DRs are pasted into the chat showing in the Claude app, and its reply is read back - no API request"),
 			new PanelSettingChoice("off", "Always the API", "The Claude app is left alone")
-		], "For every window: workers' AI steps and TL;DRs. It takes the Claude window to the front to paste and press Enter, and leaves it there while Claude answers; the answer shows here once Claude has finished.")
+		], "For every window: workers' AI steps and TL;DRs. It takes the Claude window to the front only to paste and press Enter, then gives the front back to the window you were in and lets Claude answer behind it (a minimized window is put back, without the focus: it has to stay drawn). If the chat shows no sign of life, or a long reply has to be scrolled to be read, Claude comes forward again until it's read. The answer shows here once Claude has finished.")
 	]);
 
 	private const string ClaudeAppKey = "claudeApp";
@@ -3922,6 +4025,56 @@ public sealed class CommandWindowPanel : PanelLogic {
 		if (lines.Count > 0) {
 			output.ScrollIntoView(lines[^1]);
 		}
+	}
+
+	// For the debug snapshot: how the output list is scrolled (offset, how far it can go, the extent, the viewport), kept
+	// up to date as it scrolls and resizes - so "where did the top rows go" can be answered from app-state.json.
+	private string listScroll = "(not measured yet)";
+
+	private void WatchListScroll() {
+		static ScrollViewer? ScrollerIn(DependencyObject root) {
+			for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++) {
+				var child = VisualTreeHelper.GetChild(root, index);
+
+				if (child is ScrollViewer own) {
+					return own;
+				}
+
+				if (ScrollerIn(child) is { } inner) {
+					return inner;
+				}
+			}
+
+			return null;
+		}
+
+		ScrollViewer? scroller = null;
+		var hooked = false;
+
+		void Measure() {
+			scroller ??= ScrollerIn(output);
+
+			if (scroller is null) {
+				listScroll = "(no ScrollViewer found in the output list)";
+				return;
+			}
+
+			// The realized rows (the list builds only those in view): how many, the first one, and the tallest.
+			var realized = output.ItemsPanelRoot?.Children.OfType<ListViewItem>().ToList() ?? [];
+			var tallest = realized.OrderByDescending(item => item.ActualHeight).FirstOrDefault();
+			string Name(ListViewItem? item) => item?.Content is OutputLine row ? row.Text[..Math.Min(28, row.Text.Length)] : "?";
+			listScroll = $"offset {scroller.VerticalOffset:0} of {scroller.ScrollableHeight:0}, extent {scroller.ExtentHeight:0}, viewport {scroller.ViewportHeight:0}, list {output.ActualHeight:0}, items {lines.Count}; "
+				+ $"realized {realized.Count} from '{Name(realized.FirstOrDefault())}' ({realized.FirstOrDefault()?.ActualHeight:0} px), tallest '{Name(tallest)}' ({tallest?.ActualHeight:0} px), together {realized.Sum(item => item.ActualHeight):0} px";
+
+			if (!hooked) {
+				hooked = true;
+				scroller.ViewChanged += (_, _) => Measure();
+			}
+		}
+
+		output.SizeChanged += (_, _) => Measure();
+		View.Loaded += (_, _) => Measure();
+		_ = Task.Delay(1500).ContinueWith(_ => View.DispatcherQueue.TryEnqueue(Measure), TaskScheduler.Default);
 	}
 
 	private MenuFlyout BuildOutputMenu() {
