@@ -163,6 +163,7 @@ app.Use(async (context, next) => {
 });
 
 if (webRoot is not null) {
+	app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = new PhysicalFileProvider(webRoot) });
 	app.UseStaticFiles(new StaticFileOptions {
 		FileProvider = new PhysicalFileProvider(webRoot),
 		ServeUnknownFileTypes = false,
