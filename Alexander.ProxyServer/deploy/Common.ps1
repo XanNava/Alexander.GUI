@@ -276,5 +276,5 @@ function Complete-RelayDeploy([string]$Name, [string]$Kind, [string]$Url, $KeySe
 	$file = Write-RelayInbox $Name $Kind $Url $KeySet $Limits
 	Write-Host "  Up. The keys were protected for this Windows user and handed to Alexander: $file" -ForegroundColor Green
 	Write-Host '  Alexander picks the file up by itself (Relay panel). Then: turn Relay on there, "Copy pairing code", paste it into the phone app at the relay address.'
-	Write-Host "  Phone app: $Url/"
+	Write-Host "  Phone app: $($Url.TrimEnd('/'))/"
 }

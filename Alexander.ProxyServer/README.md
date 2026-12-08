@@ -146,8 +146,9 @@ cloud deploy to test: the scripts' dry run is the test.
 
 ## Known limits (read before relying on it)
 
-- Tested only locally. The three deploy scripts have never been run against a real account; the IBM free-tier numbers were not confirmed. For AWS, the Lambda
-  build compiles and its zip was checked locally, and AWS's runtime list has `dotnet10`, but no Lambda has run the relay yet. Walkthrough: [`docs\AWS-Setup.md`](docs/AWS-Setup.md).
+- `Deploy-Aws.ps1` has been run for real once (2026-12-08, us-east-1): the relay is live on a Lambda Function URL and serves its routes and the phone app. `Deploy-Ibm.ps1` and
+  `Deploy-Azure.ps1` have never been run against a real account (IBM's card check refused the sign-up), and the IBM free-tier numbers were not confirmed. On a new AWS account the
+  reserved-concurrency step is refused, so the relay can run more than one instance. Walkthrough: [`docs\AWS-Setup.md`](docs/AWS-Setup.md).
 - A command in flight when a relay goes over is lost (the phone sees a timeout and can send it again).
 - State is plaintext to the host. Do not put anything on a channel you would not give the host.
 - The pairing code travels by paste. It holds the phone key and the signing secret.
