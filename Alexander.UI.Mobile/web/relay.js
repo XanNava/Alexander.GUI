@@ -676,6 +676,10 @@ const Relay = (() => {
 
 		const snap = snapshot();
 
+		if (targets.every(target => target.rejected)) {
+			return ''; // the pairing screen says it
+		}
+
 		if (!targets.some(usable)) {
 			return "Can't reach a relay right now. Trying again in a moment.";
 		}
@@ -691,6 +695,7 @@ const Relay = (() => {
 		get active() { return me.active; },
 		get paired() { return me.paired; },
 		get servedBy() { return me.servedBy || null; },
+		get allRejected() { return targets.length > 0 && targets.every(target => target.rejected); },
 		get pairError() { return me.pairError || ''; },
 		Error: RelayError,
 		init, pair, forget, api, snapshot, banner,

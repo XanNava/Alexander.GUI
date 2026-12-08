@@ -6,7 +6,7 @@
 function relayPairView() {
 	setBar('Pair this phone', null, false);
 	const code = h('textarea', { 'aria-label': 'Pairing code', placeholder: 'alxp1.…', rows: 5, autocapitalize: 'off', autocomplete: 'off', spellcheck: 'false' });
-	const note = h('p', { class: 'note error', role: 'alert', text: Relay.pairError });
+	const note = h('p', { class: 'note error', role: 'alert', text: Relay.pairError || (Relay.allRejected ? "This phone's pairing was turned off at the PC (or the PC's relay settings were reset). Pair it again." : '') });
 
 	const form = h('form', { class: 'card' },
 		h('p', { class: 'note', text: 'On the PC, open the Relay panel in Alexander and choose "Copy pairing code" (or run Tools\\Relay.ps1 pair). Paste it here.' }),

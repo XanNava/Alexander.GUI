@@ -253,7 +253,7 @@ async function route() {
 	try {
 		// Through a relay there is no sign-in on this page: the pairing is the sign-in (and every command is signed).
 		if (Relay.active) {
-			if (!Relay.paired) {
+			if (!Relay.paired || Relay.allRejected) {
 				return relayPairView();
 			}
 
@@ -290,7 +290,9 @@ async function route() {
 			default: return await projectsView(gen);
 		}
 	} catch (error) {
-		if (gen === app.gen && error.status !== 401) {
+		if (gen === app.gen && Relay.active && Relay.allRejected) {
+			relayPairView();
+		} else if (gen === app.gen && error.status !== 401) {
 			setBar('Alexander', null, false);
 			view.replaceChildren(h('p', { class: 'empty error', text: error.status === 0 && !Relay.active ? "Can't reach the PC." : error.message }), h('div', { class: 'actions' }, h('button', { class: 'btn', type: 'button', onclick: route }, 'Try again')));
 		}
