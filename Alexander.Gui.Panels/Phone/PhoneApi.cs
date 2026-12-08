@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
+using Alexander.Gui.Panels.Relay;
 using Alexander.Gui.Panels.Workers;
 
 namespace Alexander.Gui.Panels.Phone;
@@ -91,6 +92,11 @@ internal sealed class PhoneContext : IDisposable {
 		Projects = new PhoneProjects(this);
 		Runs = new PhoneRuns(this);
 		Notify = new PhoneNotify(this);
+
+		// The relay agent (Relay\): dials out to the cloud relays, puts the lists there and fetches the phone's signed commands, which it hands to HandleAsync below.
+		// Off until the user turns it on in the Relay panel. It restarts with every panels load, like everything here.
+		RelayLink = new RelayAgent(Path.GetFullPath(Path.Combine(folder, "..", "relay")), (method, path, query, body, who, stepUp, token) => PhoneApi.HandleAsync(method, path, query, body, who, stepUp, token), protect, unprotect);
+		RelayLink.Start();
 	}
 
 	public Func<string, string?, CancellationToken, Task<string?>> Call { get; }
@@ -100,6 +106,7 @@ internal sealed class PhoneContext : IDisposable {
 	public PhoneProjects Projects { get; }
 	public PhoneRuns Runs { get; }
 	public PhoneNotify Notify { get; }
+	public RelayAgent RelayLink { get; }
 
 	public Task<AiAnswer> AskAsync(string prompt, string? input, string folder, CancellationToken token) => ask(prompt, input, folder, token);
 
@@ -115,6 +122,7 @@ internal sealed class PhoneContext : IDisposable {
 
 	public void Dispose() {
 		Notify.Dispose();
+		RelayLink.Dispose();
 	}
 }
 

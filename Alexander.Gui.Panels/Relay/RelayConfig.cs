@@ -1,0 +1,177 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace Alexander.Gui.Panels.Relay;
+
+// One cloud server the PC can use as its relay. The keys are DPAPI-protected (base64) - the same protection the phone keys and the
+// AI keys have: only this Windows user can open them, and the cloud only ever has their hashes.
+internal sealed class RelayTargetConfig {
+	public string Name { get; set; } = "";
+
+	// ibm | aws | azure | other - only a label for the panel.
+	public string Kind { get; set; } = "other";
+
+	// https://host (http only to this PC, for tests).
+	public string Url { get; set; } = "";
+	public bool Enabled { get; set; } = true;
+
+	public string AgentKeyId { get; set; } = "";
+	public string AgentKey { get; set; } = "";
+	public string AdminKeyId { get; set; } = "";
+	public string AdminKey { get; set; } = "";
+	public string PhoneKeyId { get; set; } = "";
+	public string PhoneKey { get; set; } = "";
+}
+
+// %AppData%\Alexander\Gui\relay\targets.json
+internal sealed class RelayConfigFile {
+	// The whole relay: off until it is turned on (the panel's switch, or "enabled": true here).
+	public bool Enabled { get; set; }
+	public List<RelayTargetConfig> Targets { get; set; } = [];
+
+	// Ids of phone keys that must stop working (sent to every target each time the PC connects).
+	public List<string> Revoked { get; set; } = [];
+}
+
+// What the agent last read from a target, kept so a relay that restarts and forgets its counts can be told them again.
+internal sealed class RelaySeen {
+	public string Period { get; set; } = "";
+	public double Requests { get; set; }
+	public double BytesIn { get; set; }
+	public double BytesOut { get; set; }
+	public double CpuSeconds { get; set; }
+	public double AwakeSeconds { get; set; }
+	public int UptimeS { get; set; }
+}
+
+// The relay folder: targets.json, the inbox the deploy scripts drop new targets in, sign.bin, seen.json, agent.log.
+internal sealed partial class RelayStore(string folder) {
+	private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+
+	[GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$", RegexOptions.CultureInvariant)]
+	private static partial Regex NameShape();
+
+	public string Folder { get; } = folder;
+	public string ConfigPath => Path.Combine(Folder, "targets.json");
+	public string InboxPath => Path.Combine(Folder, "inbox");
+	public string SignPath => Path.Combine(Folder, "sign.bin");
+	public string SeenPath => Path.Combine(Folder, "seen.json");
+	public string StatusPath => Path.Combine(Folder, "status.json");
+	public string LogPath => Path.Combine(Folder, "agent.log");
+
+	public static bool ValidName(string name) => NameShape().IsMatch(name);
+
+	// A target's address as a plain "scheme://host[:port]": https, or http to this PC only; null when it is neither.
+	public static string? NormalizeUrl(string text) {
+		if (!Uri.TryCreate(text.Trim(), UriKind.Absolute, out var uri) || uri.UserInfo.Length > 0) {
+			return null;
+		}
+
+		if (uri.Scheme != Uri.UriSchemeHttps && !(uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback)) {
+			return null;
+		}
+
+		return uri.GetLeftPart(UriPartial.Authority).ToLowerInvariant();
+	}
+
+	public RelayConfigFile Load() {
+		try {
+			return File.Exists(ConfigPath) && JsonSerializer.Deserialize<RelayConfigFile>(File.ReadAllText(ConfigPath), Json) is { } config ? config : new RelayConfigFile();
+		}
+		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException) {
+			return new RelayConfigFile();
+		}
+	}
+
+	public void Save(RelayConfigFile config) {
+		Directory.CreateDirectory(Folder);
+		WriteAtomic(ConfigPath, JsonSerializer.Serialize(config, Json));
+	}
+
+	public Dictionary<string, RelaySeen> LoadSeen() {
+		try {
+			return File.Exists(SeenPath) && JsonSerializer.Deserialize<Dictionary<string, RelaySeen>>(File.ReadAllText(SeenPath), Json) is { } seen ? seen : [];
+		}
+		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException) {
+			return [];
+		}
+	}
+
+	public void SaveSeen(Dictionary<string, RelaySeen> seen) {
+		try {
+			Directory.CreateDirectory(Folder);
+			WriteAtomic(SeenPath, JsonSerializer.Serialize(seen, Json));
+		}
+		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) {
+			// Only a convenience: a relay that restarts then starts counting from zero.
+		}
+	}
+
+	// The deploy scripts leave one file per target in inbox\ ({"version":1,"name","kind","url","agentKey",...}, keys already DPAPI-protected).
+	// Each is read, added to (or replaces the target of the same name in) targets.json, and deleted. Returns what it did, one line each.
+	public List<string> ImportInbox() {
+		var done = new List<string>();
+
+		if (!Directory.Exists(InboxPath)) {
+			return done;
+		}
+
+		foreach (var file in Directory.EnumerateFiles(InboxPath, "*.json").Take(20)) {
+			try {
+				if (new FileInfo(file).Length > 20_000) {
+					done.Add($"{Path.GetFileName(file)}: too big, left alone");
+					continue;
+				}
+
+				using var document = JsonDocument.Parse(File.ReadAllText(file));
+				var root = document.RootElement;
+
+				string Text(string name) => root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : "";
+
+				var name = Text("name");
+				var url = NormalizeUrl(Text("url"));
+
+				if (root.TryGetProperty("version", out var version) && version.TryGetInt32(out var number) && number != 1) {
+					done.Add($"{Path.GetFileName(file)}: a newer format than this Alexander reads, left alone");
+					continue;
+				}
+
+				if (!ValidName(name) || url is null || Text("agentKey").Length == 0 || Text("phoneKey").Length == 0) {
+					done.Add($"{Path.GetFileName(file)}: not a usable target (name, https address, agentKey and phoneKey are needed), left alone");
+					continue;
+				}
+
+				var config = Load();
+				var existing = config.Targets.FirstOrDefault(target => target.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+				var target = existing ?? new RelayTargetConfig { Name = name };
+				target.Kind = Text("kind") is { Length: > 0 and <= 20 } kind ? kind : "other";
+				target.Url = url;
+				target.AgentKeyId = Text("agentKeyId");
+				target.AgentKey = Text("agentKey");
+				target.AdminKeyId = Text("adminKeyId");
+				target.AdminKey = Text("adminKey");
+				target.PhoneKeyId = Text("phoneKeyId");
+				target.PhoneKey = Text("phoneKey");
+
+				if (existing is null) {
+					config.Targets.Add(target);
+				}
+
+				Save(config);
+				File.Delete(file);
+				done.Add($"{name}: {(existing is null ? "added" : "updated")} ({url})");
+			}
+			catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException) {
+				done.Add($"{Path.GetFileName(file)}: couldn't be read, left alone");
+			}
+		}
+
+		return done;
+	}
+
+	private static void WriteAtomic(string path, string text) {
+		var temporary = path + ".tmp";
+		File.WriteAllText(temporary, text);
+		File.Move(temporary, path, overwrite: true);
+	}
+}
