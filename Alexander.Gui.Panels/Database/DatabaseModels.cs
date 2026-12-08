@@ -15,6 +15,12 @@ internal sealed class DatabaseState {
 	public double Unit { get; set; } = 130;
 	public List<string> Searches { get; set; } = [];
 	public Dictionary<string, List<FanNode>> Fans { get; set; } = [];
+
+	// The visualizer's sub graphs, by database: the bubbles that were opened (or, for the ones that start open, closed)
+	// with their +/- - their ids flip from how they start - and the version each worker's graph shows (by the
+	// worker database's file).
+	public Dictionary<string, List<string>> Flipped { get; set; } = [];
+	public Dictionary<string, long> Versions { get; set; } = [];
 	public ChartState Chart { get; set; } = new();
 
 	// How wide the columns were dragged to: by table, then by field (the TableView's Widths).
