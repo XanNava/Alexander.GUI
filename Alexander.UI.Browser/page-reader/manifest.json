@@ -1,0 +1,17 @@
+{
+	"manifest_version": 3,
+	"name": "Alexander page reader",
+	"version": "0.1.0",
+	"description": "Reads the page you have open - only when you click - keeps a short whitelist of fields (balances, recent transactions, an amount due) and sends them to Alexander on this PC (127.0.0.1). Nothing else leaves the page.",
+	"minimum_chrome_version": "110",
+	"action": {
+		"default_title": "Alexander page reader",
+		"default_popup": "popup.html"
+	},
+	"permissions": ["activeTab", "scripting", "storage"],
+	"host_permissions": ["http://127.0.0.1:47631/*"],
+	"optional_host_permissions": ["https://*/*"],
+	"content_security_policy": {
+		"extension_pages": "script-src 'self'; object-src 'self'"
+	}
+}
