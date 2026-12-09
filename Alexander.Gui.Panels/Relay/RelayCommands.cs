@@ -16,8 +16,12 @@ internal sealed record RelayCommand(string Id, string By, string Method, string 
 //   4. what - only the routes the phone app uses (below), with the same rate limits the Tailscale gateway has (10 runs and 20 edits an hour).
 // Everything the phone API itself checks (the usage cap, a game running, "type the worker's name" for risky ones, one phone run at a
 // time) is still checked there: this is the door, not the room.
-internal sealed class RelayCommandGuard(byte[] secret) {
+//
+// A friend's commands (see RelayFriends.cs) go through a guard of their own, built on THEIR secret (friendMode): two routes only - answering a shared
+// worker's questions and letting it carry on - a small body, and tighter limits. The room behind it (PhoneFriends) checks what was shared with them.
+internal sealed class RelayCommandGuard(byte[] secret, bool friendMode = false) {
 	public const int MaxBodyChars = 64_000;
+	public const int FriendMaxBodyChars = 8_000;
 	private static readonly TimeSpan Skew = TimeSpan.FromMinutes(5);
 	private static readonly TimeSpan Remember = TimeSpan.FromMinutes(15);
 
@@ -34,7 +38,16 @@ internal sealed class RelayCommandGuard(byte[] secret) {
 		("POST", new Regex($@"^/v1/runs/{Id}/stop$", RegexOptions.CultureInvariant), "stop"),
 		("POST", new Regex($@"^/v1/workers/{Id}/answers$", RegexOptions.CultureInvariant), "answer"),
 		("POST", new Regex($@"^/v1/workers/{Id}/continue$", RegexOptions.CultureInvariant), "run"),
-		("PATCH", new Regex($@"^/v1/workers/{Id}$", RegexOptions.CultureInvariant), "edit")
+		("PATCH", new Regex($@"^/v1/workers/{Id}$", RegexOptions.CultureInvariant), "edit"),
+
+		// The owner's phone: who the friends are, and which workers are shared with them. (Making and revoking tokens is the Relay panel's, on this PC.)
+		("GET", new Regex(@"^/v1/friends$", RegexOptions.CultureInvariant), "read"),
+		("POST", new Regex(@"^/v1/shares$", RegexOptions.CultureInvariant), "edit")
+	];
+
+	private static readonly (string Method, Regex Path, string Kind)[] FriendAllowed = [
+		("POST", new Regex(@"^/v1/guest/answers$", RegexOptions.CultureInvariant), "answer"),
+		("POST", new Regex(@"^/v1/guest/continue$", RegexOptions.CultureInvariant), "run")
 	];
 
 	private readonly object gate = new();
@@ -62,7 +75,7 @@ internal sealed class RelayCommandGuard(byte[] secret) {
 
 	// null = go on. Otherwise the HTTP status and the (short, harmless) reason for the phone.
 	public (int Status, string Error)? Check(RelayCommand command, DateTimeOffset now) {
-		if (command.Body.Length > MaxBodyChars || command.Path.Length > 500 || command.Query.Length > 300) {
+		if (command.Body.Length > (friendMode ? FriendMaxBodyChars : MaxBodyChars) || command.Path.Length > 500 || command.Query.Length > 300) {
 			return (413, "that command is too big");
 		}
 
@@ -77,7 +90,7 @@ internal sealed class RelayCommandGuard(byte[] secret) {
 			return (403, "the phone's clock and the PC's differ by more than five minutes");
 		}
 
-		var kind = Allowed.FirstOrDefault(rule => rule.Method == command.Method && rule.Path.IsMatch(command.Path)).Kind;
+		var kind = (friendMode ? FriendAllowed : Allowed).FirstOrDefault(rule => rule.Method == command.Method && rule.Path.IsMatch(command.Path)).Kind;
 
 		if (kind is null) {
 			return (404, "not a route the phone may use");
@@ -97,13 +110,14 @@ internal sealed class RelayCommandGuard(byte[] secret) {
 			}
 
 			var limited = kind switch {
-				"run" => Count(runs, 10, now),
+				"run" => Count(runs, friendMode ? 6 : 10, now),
 				"edit" => Count(edits, 20, now),
+				"answer" when friendMode => Count(edits, 30, now),
 				_ => false
 			};
 
 			if (limited) {
-				return (429, "too many " + (kind == "run" ? "runs" : "edits") + " from the phone this hour");
+				return (429, "too many " + (kind == "run" ? "runs" : "edits") + (friendMode ? " from this friend" : " from the phone") + " this hour");
 			}
 
 			nonces[command.Nonce] = now;

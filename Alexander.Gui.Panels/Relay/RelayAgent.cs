@@ -69,6 +69,8 @@ internal sealed partial class RelayAgent : IDisposable {
 		this.handle = handle;
 		this.protect = protect;
 		this.unprotect = unprotect;
+		friends = new FriendStore(store.Folder, protect, unprotect);
+		broadcastStamp = friends.Stamp;
 		seen = store.LoadSeen();
 		Current = this;
 	}
@@ -310,6 +312,12 @@ internal sealed partial class RelayAgent : IDisposable {
 						if (await SendRevokedAsync(live.Target, now100, token).ConfigureAwait(false)) {
 							live.RevokedSent = now100;
 						}
+					}
+
+					// A friend made, taken away or changed goes to every server that is on, not only this one.
+					if (friends.Stamp != broadcastStamp) {
+						broadcastStamp = friends.Stamp;
+						await BroadcastFriendsAsync(token).ConfigureAwait(false);
 					}
 
 					await ProbeDueAsync(token).ConfigureAwait(false);
@@ -709,7 +717,11 @@ internal sealed partial class RelayAgent : IDisposable {
 		var shape = $"{command.Method} {Template(command.Path)}";
 
 		try {
-			if (guard is null) {
+			if (command.Path.StartsWith(FriendRoutePrefix, StringComparison.Ordinal)) {
+				// A friend's, not the phone's: its own secret, its own two routes (RelayAgentFriends.cs).
+				(status, json) = await RunFriendCommandAsync(command, token).ConfigureAwait(false);
+			}
+			else if (guard is null) {
 				status = 503;
 				json = Error("this PC has no signing secret yet");
 			}
@@ -758,8 +770,9 @@ internal sealed partial class RelayAgent : IDisposable {
 		try {
 			while (!token.IsCancellationRequested) {
 				var now = DateTimeOffset.UtcNow;
+				await FriendsTickAsync(c, token).ConfigureAwait(false);
 
-				foreach (var (channel, path, fastS, idleS) in Channels) {
+				foreach (var (channel, path, fastS, idleS) in PushedChannels(c).ToList()) {
 					// The relay had it and no longer does (it started again): push it again at once.
 					if (pushed.ContainsKey(channel) && !target.Channels.ContainsKey(channel)) {
 						pushed.Remove(channel);
@@ -784,9 +797,21 @@ internal sealed partial class RelayAgent : IDisposable {
 					}
 
 					var result = await wire.SendAsync(target.Url, HttpMethod.Put, "/v1/state/" + channel, target.AgentKey, json, TimeSpan.FromSeconds(20), token).ConfigureAwait(false);
-					Classify(target, result, DateTimeOffset.UtcNow);
+
+					// One friend's list that the relay won't take (too big, a bad name) is that list's problem: it must not make the server look broken
+					// and send the PC away from it.
+					var soft = channel.StartsWith("share-", StringComparison.Ordinal) && result.Status is 400 or 413;
+
+					if (!soft) {
+						Classify(target, result, DateTimeOffset.UtcNow);
+					}
 
 					if (!result.Ok) {
+						if (soft) {
+							Log($"{target.Name}: {channel} was refused ({result.Status})");
+							continue;
+						}
+
 						c.Failed = true;
 						return;
 					}
@@ -941,5 +966,12 @@ internal sealed partial class RelayAgent : IDisposable {
 		public Task Snapshots { get; set; } = Task.CompletedTask;
 		public volatile bool Failed;
 		public List<string> RevokedSent { get; set; } = [];
+
+		// Friends (RelayAgentFriends.cs): the version of the list this relay was last given, the relay's uptime when last looked (it going down means a
+		// restart: it forgot the list), when to read the friends' names next, and whether this relay is too old to have them.
+		public long FriendsSent { get; set; }
+		public int LastUptimeS { get; set; }
+		public DateTimeOffset NextProfiles { get; set; }
+		public bool FriendsUnsupported { get; set; }
 	}
 }

@@ -2,7 +2,8 @@
   Relay - visuals. Saved changes show at once in the running GUI.
   The logic (RelayPanel.cs) finds parts by x:Name: StatusBanner / StatusTitle / StatusDetail (the coloured status header),
   Summary (one line of counts), Power (green "Turn on", red "Turn off": coloured by the logic), CheckNow, CopyCode,
-  CopyWidget and NewSecret (the buttons), and Sections (a card for each server, filled in by the logic). The agent's own log is in the
+  CopyWidget and NewSecret (the buttons), and Sections (a card for each server, filled in by the logic). Below them: Friends (a card for each
+  friend, filled in by RelayFriendsView), FriendsNote (a warning, only when needed) and AddFriend (the button). The agent's own log is in the
   panel's output pane (the list button in the tab bar).
 -->
 <ScrollViewer xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -31,5 +32,16 @@
     </StackPanel>
 
     <StackPanel x:Name="Sections" Spacing="10" />
+
+    <StackPanel Spacing="6" Margin="0,8,0,0">
+      <StackPanel Orientation="Horizontal" Spacing="10">
+        <TextBlock Text="Friends" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
+        <Button x:Name="AddFriend" Content="Add a friend…" Height="28" MinHeight="0" Padding="12,0" />
+      </StackPanel>
+      <TextBlock FontSize="11" Opacity="0.6" TextWrapping="Wrap"
+                 Text="A friend is someone you gave a token to: they open a page of their own that shows only the workers you share with them, and nothing else on this PC. You see who used each token and can revoke it at once." />
+      <TextBlock x:Name="FriendsNote" FontSize="12" TextWrapping="Wrap" Foreground="#E5A53B" Visibility="Collapsed" />
+      <StackPanel x:Name="Friends" Spacing="8" />
+    </StackPanel>
   </StackPanel>
 </ScrollViewer>

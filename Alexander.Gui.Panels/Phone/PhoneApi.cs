@@ -92,6 +92,7 @@ internal sealed class PhoneContext : IDisposable {
 		Projects = new PhoneProjects(this);
 		Runs = new PhoneRuns(this);
 		Notify = new PhoneNotify(this);
+		Friends = new PhoneFriends(this);
 
 		// The relay agent (Relay\): dials out to the cloud relays, puts the lists there and fetches the phone's signed commands, which it hands to HandleAsync below.
 		// Off until the user turns it on in the Relay panel. It restarts with every panels load, like everything here.
@@ -106,6 +107,7 @@ internal sealed class PhoneContext : IDisposable {
 	public PhoneProjects Projects { get; }
 	public PhoneRuns Runs { get; }
 	public PhoneNotify Notify { get; }
+	public PhoneFriends Friends { get; }
 	public RelayAgent RelayLink { get; }
 
 	public Task<AiAnswer> AskAsync(string prompt, string? input, string folder, CancellationToken token) => ask(prompt, input, folder, token);
@@ -128,6 +130,11 @@ internal sealed class PhoneContext : IDisposable {
 
 // The routes. Segments are what follows /v1/ (the gateway has already decoded them and refused any with "/", ".." or controls).
 internal sealed class PhoneRouter(PhoneContext context) {
+	// Who the relay agent says a friend's command is from (RelayAgentFriends.cs).
+	private const string FriendWho = "relay:friend";
+
+	private static (int, string) Denied() => (403, PhoneJson.Error("not for this caller"));
+
 	public async Task<(int Status, string Json)> RouteAsync(string method, string[] seg, string query, string body, string who, bool stepUp, CancellationToken token) {
 		switch (seg[0], seg.Length, method) {
 			case ("projects", 1, "GET"):
@@ -167,6 +174,23 @@ internal sealed class PhoneRouter(PhoneContext context) {
 
 			case ("widget", 1, "GET"):
 				return await context.Projects.WidgetJsonAsync(token).ConfigureAwait(false);
+
+			// Friends (PhoneFriends.cs). A friend's own commands arrive as who == "relay:friend" and reach ONLY the answers and continue routes below;
+			// the owner's routes refuse that caller outright, whatever the relay or the guard in front did or didn't catch.
+			case ("friends", 1, "GET"):
+				return who == FriendWho ? Denied() : context.Friends.ListJson();
+
+			case ("shares", 1, "POST"):
+				return who == FriendWho ? Denied() : await context.Friends.ShareAsync(PhoneJson.Body(body), token).ConfigureAwait(false);
+
+			case ("friends", 3, "GET") when seg[2] == "share":
+				return who is "relay:snapshot" or "pc" ? await context.Friends.ShareJsonAsync(seg[1], token).ConfigureAwait(false) : Denied();
+
+			case ("friends", 3, "POST") when seg[2] == "answers":
+				return who == FriendWho ? await context.Friends.AnswerAsync(seg[1], PhoneJson.Body(body), token).ConfigureAwait(false) : Denied();
+
+			case ("friends", 3, "POST") when seg[2] == "continue":
+				return who == FriendWho ? await context.Friends.ContinueAsync(seg[1], PhoneJson.Body(body), token).ConfigureAwait(false) : Denied();
 
 			case ("admin", 2, "GET") when seg[1] == "push":
 				return (200, context.Notify.StatusJson().ToJsonString());
