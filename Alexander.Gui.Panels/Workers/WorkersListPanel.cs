@@ -400,9 +400,16 @@ public sealed class WorkersListPanel : PanelLogic {
 		var subWorkers = WithSubWorkers(item.Path).Count - 1;
 
 		Add(subWorkers > 0 ? $"Copy all output logs (+ {subWorkers} sub-worker{(subWorkers == 1 ? "" : "s")})" : "Copy all output logs",
-			"Copies every run's output (all of History) of this worker" + (subWorkers > 0 ? " and of its sub-workers, each under a heading" : ""), () => {
-				Host.CopyText(AllOutputLogs(item.Path));
-				Host.Report($"Copied the output logs of {Path.GetFileNameWithoutExtension(item.Path)}{(subWorkers > 0 ? $" and {subWorkers} sub-worker{(subWorkers == 1 ? "" : "s")}" : "")}", isError: false);
+			"Copies every run's output (all of History) of this worker" + (subWorkers > 0 ? " and of its sub-workers, each under a heading" : "") +
+			$". Over {ClipboardFile.DefaultLimit:N0} characters it is saved as a .txt in Alexander's clipboard folder, and its path is copied.", () => {
+				var name = Path.GetFileNameWithoutExtension(item.Path);
+				var text = WorkerTree.AllOutput(item.Path);
+				var file = ClipboardFile.Copy(Host, text, $"output of {name}", ClipboardFile.DefaultLimit);
+				var what = $"the output logs of {name}{(subWorkers > 0 ? $" and {subWorkers} sub-worker{(subWorkers == 1 ? "" : "s")}" : "")}";
+
+				Host.Report(file is null
+					? $"Copied {what}"
+					: $"{what}: {text.Length:N0} characters, saved to {file} (its path is copied)", isError: false);
 			});
 
 		menu.Items.Add(new MenuFlyoutSeparator());
@@ -858,66 +865,11 @@ public sealed class WorkersListPanel : PanelLogic {
 
 	// The worker and all its sub-workers (at every level), parent first.
 	private static List<string> WithSubWorkers(string path) {
-		var folder = Path.GetDirectoryName(path)!;
-		var all = Directory.EnumerateFiles(folder, "*" + WorkerFile.Extension)
-			.Select(file => (Path: file, Parent: ParentOf(file)))
-			.ToList();
-
-		var result = new List<string>();
-		var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-		void Walk(string current) {
-			if (!seen.Add(current)) {
-				return;
-			}
-
-			result.Add(current);
-
-			foreach (var child in all.Where(item => string.Equals(item.Parent, Path.GetFileName(current), StringComparison.OrdinalIgnoreCase))) {
-				Walk(child.Path);
-			}
-		}
-
-		Walk(path);
-		return result;
+		return WorkerTree.WithSubWorkers(path);
 	}
 
 	private static string? ParentOf(string path) {
-		try {
-			return WorkerFile.Load(path).Parent;
-		}
-		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) {
-			return null;
-		}
-	}
-
-	// Every run's output (all of History, not just since Clear) of this
-	// worker and its sub-workers, each under a heading.
-	private static string AllOutputLogs(string path) {
-		var text = new System.Text.StringBuilder();
-
-		foreach (var worker in WithSubWorkers(path)) {
-			var entries = WorkerLog.Read(worker);
-			var runs = entries.Where(entry => entry.Type == WorkerLogEntry.RunType).ToList();
-			var shown = runs.Count > 0 ? runs : entries;
-			var parent = ParentOf(worker);
-
-			text.AppendLine($"########## {Path.GetFileNameWithoutExtension(worker)}{(parent is null ? "" : $"  (sub-worker of {Path.GetFileNameWithoutExtension(parent)})")}")
-				.AppendLine(worker)
-				.AppendLine();
-
-			if (shown.Count == 0) {
-				text.AppendLine("(no runs yet)");
-			}
-
-			foreach (var entry in shown) {
-				text.AppendLine(entry.Describe()).AppendLine();
-			}
-
-			text.AppendLine();
-		}
-
-		return text.ToString().TrimEnd() + Environment.NewLine;
+		return WorkerTree.ParentOf(path);
 	}
 
 	private void Toggle(WorkerListItem item) {

@@ -3484,6 +3484,33 @@ public sealed class CommandWindowPanel : PanelLogic {
 		}
 	}
 
+	// The worker a line belongs to: its own heading, or the one above it (its prompt, its Output, a
+	// response, a line of its output). Null for the terminal's own lines.
+	private static string? OwningWorkerPath(OutputLine? line) {
+		for (var at = line; at is not null; at = at.Command) {
+			if (at.WorkerPath is { } path) {
+				return path;
+			}
+		}
+
+		return null;
+	}
+
+	// A worker's whole output - every run, its sub-workers' too, the AI's answers in them - onto the
+	// clipboard; or, when it's long (Terminal settings: Long copies), into a .txt in Alexander's clipboard
+	// folder with its path copied.
+	private async Task CopyWorkerOutputAsync(string workerPath) {
+		var name = Path.GetFileNameWithoutExtension(workerPath);
+		var subs = Workers.WorkerTree.WithSubWorkers(workerPath).Count - 1;
+		var text = await Task.Run(() => Workers.WorkerTree.AllOutput(workerPath));
+		var file = ClipboardFile.Copy(Host, text, $"output of {name}", CopyLimit);
+		var what = $"the output of {name}{(subs > 0 ? $" and {subs} sub-worker{(subs == 1 ? "" : "s")}" : "")}";
+
+		Host.Report(file is null
+			? $"Copied {what}"
+			: $"{what}: {text.Length:N0} characters, saved to {file} (its path is copied)", isError: false);
+	}
+
 	private async Task CopyAllAsync() {
 		var text = string.Join(Environment.NewLine, session?.Lines.Select(line => line.Text) ?? []);
 		var mine = ++copyFeedback;
@@ -3491,8 +3518,12 @@ public sealed class CommandWindowPanel : PanelLogic {
 		if (text.Length == 0) {
 			copyButton.Content = "Nothing to copy";
 		} else {
-			Host.CopyText(text);
-			copyButton.Content = "Copied ✓";
+			var file = ClipboardFile.Copy(Host, text, "terminal output", CopyLimit);
+			copyButton.Content = file is null ? "Copied ✓" : "Saved as .txt ✓";
+
+			if (file is not null) {
+				Host.Report($"The output is {text.Length:N0} characters - saved to {file} (its path is copied)", isError: false);
+			}
 		}
 
 		await Task.Delay(1500);
@@ -3543,10 +3574,21 @@ public sealed class CommandWindowPanel : PanelLogic {
 		new PanelSetting(ClaudeAppKey, "Claude app", "on", [
 			new PanelSettingChoice("on", "Use its window when it's open", "AI steps and TL;DRs are pasted into the chat showing in the Claude app, and its reply is read back - no API request"),
 			new PanelSettingChoice("off", "Always the API", "The Claude app is left alone")
-		], "For every window: workers' AI steps and TL;DRs. It takes the Claude window to the front only to paste and press Enter, then gives the front back to the window you were in and lets Claude answer behind it (a minimized window is put back, without the focus: it has to stay drawn). If the chat shows no sign of life, or a long reply has to be scrolled to be read, Claude comes forward again until it's read. The answer shows here once Claude has finished.")
+		], "For every window: workers' AI steps and TL;DRs. It takes the Claude window to the front only to paste and press Enter, then gives the front back to the window you were in and lets Claude answer behind it (a minimized window is put back, without the focus: it has to stay drawn). If the chat shows no sign of life, or a long reply has to be scrolled to be read, Claude comes forward again until it's read. The answer shows here once Claude has finished."),
+		new PanelSetting(CopyLimitKey, "Long copies", ClipboardFile.DefaultLimit.ToString(), [
+			new PanelSettingChoice("20000", "Over 20,000 characters"),
+			new PanelSettingChoice("50000", "Over 50,000 characters"),
+			new PanelSettingChoice("200000", "Over 200,000 characters"),
+			new PanelSettingChoice("off", "Never", "Always the clipboard, however long")
+		], "Copying more than this many characters (Copy all output, or picked lines) saves them as a .txt file in Alexander's clipboard folder (%AppData%\\Alexander\\clipboard) and copies the file's path instead - a huge paste freezes or cuts a chat box or an editor. Files there are cleared after a week.")
 	]);
 
 	private const string ClaudeAppKey = "claudeApp";
+
+	private const string CopyLimitKey = "copyLimit";
+
+	// The most characters Copy puts on the clipboard as text; more goes into a file (0: no limit).
+	private int CopyLimit => ClipboardFile.LimitOf(Setting(CopyLimitKey));
 
 	private bool AutoShowErrors => Setting(AutoShowErrorsKey) != "off";
 
@@ -4090,7 +4132,20 @@ public sealed class CommandWindowPanel : PanelLogic {
 		ToolTipService.SetToolTip(copySelected, "Ctrl+C. Pick lines with click, Ctrl+click and Shift+click");
 
 		var copy = new MenuFlyoutItem { Text = "Copy all output" };
-		copy.Click += (_, _) => CopyAllAsync().Forget(Host, "Copying output");
+
+		// On a worker's line (its heading, prompt, Output, a response or a line of its output): all of that
+		// worker's output - every run, its sub-workers' too, the AI's answers in them - not the whole terminal.
+		var owners = output.SelectedItems.OfType<OutputLine>().Select(OwningWorkerPath).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+		var ownWorker = owners.Count == 1 ? owners[0] : null;
+
+		if (ownWorker is not null) {
+			var subs = Workers.WorkerTree.WithSubWorkers(ownWorker).Count - 1;
+			copy.Text = subs > 0 ? $"Copy all output of this worker (+ {subs} sub-worker{(subs == 1 ? "" : "s")})" : "Copy all output of this worker";
+			ToolTipService.SetToolTip(copy, "Every run of this worker" + (subs > 0 ? ", and of its sub-workers under a heading each," : "") + " with the AI's answers in them. A long text is saved as a .txt in Alexander's clipboard folder, and its path is copied.");
+			copy.Click += (_, _) => CopyWorkerOutputAsync(ownWorker).Forget(Host, "Copying a worker's output");
+		} else {
+			copy.Click += (_, _) => CopyAllAsync().Forget(Host, "Copying output");
+		}
 
 		var selectAll = new MenuFlyoutItem { Text = "Select all lines" };
 		selectAll.Click += (_, _) => output.SelectAll();
@@ -4339,7 +4394,11 @@ public sealed class CommandWindowPanel : PanelLogic {
 		var picked = output.SelectedItems.OfType<OutputLine>().ToHashSet(ReferenceEqualityComparer.Instance);
 
 		if (picked.Count > 0) {
-			Host.CopyText(string.Join(Environment.NewLine, lines.Where(picked.Contains).Select(line => line.Text)));
+			var text = string.Join(Environment.NewLine, lines.Where(picked.Contains).Select(line => line.Text));
+
+			if (ClipboardFile.Copy(Host, text, "copied lines", CopyLimit) is { } file) {
+				Host.Report($"{picked.Count:N0} lines, {text.Length:N0} characters - saved to {file} (its path is copied)", isError: false);
+			}
 		}
 	}
 

@@ -214,6 +214,10 @@ public sealed partial class FoldersPanel : PanelLogic {
 	// The row's own arrow (see TreeEntry.ArrowGlyph): its tag, and the room it keeps in front of the icon
 	// (the same for every row, so names line up whether or not there is something to open).
 	private const string ArrowTag = "folder-arrow";
+
+	// The row's name and icon, found again to show a cut folder (ApplyCutLook).
+	private const string LabelTag = "folder-label";
+	private const string IconTag = "folder-icon";
 	private const double ArrowWidth = 16;
 
 	private sealed record TargetChoice(string Label, string? WindowId) {
@@ -354,6 +358,22 @@ public sealed partial class FoldersPanel : PanelLogic {
 		// The panel is disabled while it loads (and while the GUI builds it), so the rows made in that
 		// time start out in their disabled look - dimmed - and keep it until the pointer first touches
 		// them. Enabled again: each row is told its look once more.
+		// Another Storage panel (or this one) copied or cut something: the cut rows are drawn again.
+		Host.Shared.Posted += key => {
+			if (key == ClipboardKey) {
+				QueueArrows();
+			}
+		};
+
+		// Ctrl+Z in the tree: the last change the Send-to window's Shell made (a new folder, a paste, a
+		// move...) reversed - the same as the menu's Undo last change.
+		tree.KeyDown += (_, e) => {
+			if (e.Key == VirtualKey.Z && KeyIsDown(VirtualKey.Control) && !KeyIsDown(VirtualKey.Shift)) {
+				e.Handled = true;
+				UndoLastAsync().Forget(Host, "Undoing the last change");
+			}
+		};
+
 		Host.Input.BlockedChanged += () => {
 			if (!Host.Input.IsBlocked) {
 				View.DispatcherQueue.TryEnqueue(RefreshRowLooks);
@@ -690,13 +710,13 @@ public sealed partial class FoldersPanel : PanelLogic {
 					</Grid.ColumnDefinitions>
 					<TextBlock Tag="{{ArrowTag}}" Text="{Binding Content.ArrowGlyph}" FontSize="{{x(folders.FontSize)}}"
 						Width="{{x(ArrowWidth)}}" TextAlignment="Center" Opacity="0.75" VerticalAlignment="Center" />
-					<Image Grid.Column="1" Source="{Binding Content.Icon}" Width="{{x(folders.IconSize)}}" Height="{{x(folders.IconSize)}}"
+					<Image Tag="{{IconTag}}" Grid.Column="1" Source="{Binding Content.Icon}" Width="{{x(folders.IconSize)}}" Height="{{x(folders.IconSize)}}"
 						Margin="0,0,{{x(folders.IconSpacing)}},0" VerticalAlignment="Center"
 						Visibility="{{(icon ? "{Binding Content.IconVisibility}" : "Collapsed")}}" />
 					<TextBlock Grid.Column="1" Text="{Binding Content.Glyph}" FontSize="{{x(folders.FontSize)}}" Width="{{x(folders.IconSize)}}"
 						Margin="0,0,{{x(folders.IconSpacing)}},0" TextAlignment="Center" VerticalAlignment="Center"
 						Visibility="{Binding Content.GlyphVisibility}" />
-					<TextBlock Grid.Column="2" Text="{Binding Content.Label}" FontSize="{{x(folders.FontSize)}}"
+					<TextBlock Tag="{{LabelTag}}" Grid.Column="2" Text="{Binding Content.Label}" FontSize="{{x(folders.FontSize)}}"
 						VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
 					<StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center" Spacing="4" Margin="4,0,0,0">
 						<TextBlock Text="{Binding Content.InfoText}" FontSize="{{x(folders.FontSize - 1)}}" Opacity="0.6" VerticalAlignment="Center"
@@ -1741,6 +1761,62 @@ public sealed partial class FoldersPanel : PanelLogic {
 		}
 
 		HideBuiltInArrows(tree);
+		ApplyCutLook();
+	}
+
+	// A cut folder shows it: its name in amber and its icon faded (as Explorer fades a cut file), until it is
+	// pasted or the cut is dropped. What is cut is shared by every Storage panel (ClipboardKey). Only the
+	// rows that are shown, and only when their look differs: rows made later are found on the next pass.
+	private static readonly Brush CutBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0xE5, 0xA5, 0x3B));
+
+	private const double CutIconOpacity = 0.45;
+
+	private void ApplyCutLook() {
+		var cut = ReadClipboard() is { Cut: true } held ? held.Paths.ToHashSet(StringComparer.OrdinalIgnoreCase) : null;
+
+		void Walk(DependencyObject parent) {
+			for (var index = 0; index < VisualTreeHelper.GetChildrenCount(parent); index++) {
+				var child = VisualTreeHelper.GetChild(parent, index);
+
+				if (child is TreeViewItem item) {
+					var isCut = cut is not null && tree.NodeFromContainer(item)?.Content is FolderEntry entry && cut.Contains(entry.Path);
+
+					if (FindTagged(item, LabelTag) is TextBlock label) {
+						if (isCut && !ReferenceEquals(label.Foreground, CutBrush)) {
+							label.Foreground = CutBrush;
+						} else if (!isCut && ReferenceEquals(label.Foreground, CutBrush)) {
+							label.ClearValue(TextBlock.ForegroundProperty);
+						}
+					}
+
+					if (FindTagged(item, IconTag) is { } icon && icon.Opacity != (isCut ? CutIconOpacity : 1)) {
+						icon.Opacity = isCut ? CutIconOpacity : 1;
+					}
+
+					continue;
+				}
+
+				Walk(child);
+			}
+		}
+
+		Walk(tree);
+	}
+
+	private static FrameworkElement? FindTagged(DependencyObject parent, string tag) {
+		for (var index = 0; index < VisualTreeHelper.GetChildrenCount(parent); index++) {
+			var child = VisualTreeHelper.GetChild(parent, index);
+
+			if (child is FrameworkElement element && Equals(element.Tag, tag)) {
+				return element;
+			}
+
+			if (FindTagged(child, tag) is { } inside) {
+				return inside;
+			}
+		}
+
+		return null;
 	}
 
 	private const string BuiltInArrowName = "ExpandCollapseChevron";
@@ -2414,6 +2490,7 @@ public sealed partial class FoldersPanel : PanelLogic {
 
 		Add("Copy path", () => Host.CopyText(path));
 		Add($"Show in {Host.FileManagerName}{where}", () => Host.RevealInFileManager(folder));
+		AddClipboardItems(menu, entry, where);
 
 		if (!entry.IsFile) {
 			menu.Items.Add(new MenuFlyoutSeparator());
@@ -2529,6 +2606,168 @@ public sealed partial class FoldersPanel : PanelLogic {
 		});
 
 		Add("Undo history", async () => await Host.RunInWindowAsync(await TargetAsync(folder), "/undo --list"));
+	}
+
+	// --- copy, cut, paste and undo ---------------------------------------------------------------
+	// Copy and Cut only remember what was picked (Cut also shows it: ApplyCutLook). Paste runs it as
+	// commands in the Send-to window - /copy for a copy, /move for a cut - with the folder it goes into as
+	// that window's folder, so each one is shown and logged there and /undo (Ctrl+Z) reverses it.
+
+	// What was copied or cut: the mode ("copy" or "cut") first, then the paths. Strings only, so it stays
+	// readable when this panel is rebuilt (types of the Panels project are dropped from the shared values),
+	// and every Storage panel sees the same.
+	private const string ClipboardKey = "folders.clipboard";
+
+	private sealed record FolderClip(bool Cut, List<string> Paths);
+
+	private FolderClip? ReadClipboard() {
+		return Host.Shared.Read<string[]>(ClipboardKey) is { Length: > 1 } held ? new FolderClip(held[0] == "cut", [.. held.Skip(1)]) : null;
+	}
+
+	private void SetClipboard(bool cut, IEnumerable<string> paths) {
+		string[] held = [cut ? "cut" : "copy", .. paths];
+		Host.Shared.Post(ClipboardKey, held);
+	}
+
+	private void ClearClipboard() {
+		Host.Shared.Post(ClipboardKey, null);
+	}
+
+	// Copy, Cut and Paste in the right-click menu: for the row clicked, or every folder ticked when it is
+	// one of several. A file's Paste goes into its folder.
+	private void AddClipboardItems(MenuFlyout menu, FolderEntry entry, string where) {
+		var sources = selecting && PickedEntries() is { Count: > 1 } many && many.Contains(entry)
+			? many.Select(picked => picked.Path).ToList()
+			: [entry.Path];
+
+		var noun = sources.Count > 1 ? $"the {sources.Count:N0} ticked" : entry.IsFile ? "file" : "folder";
+		var held = ReadClipboard();
+
+		void Add(string text, string tip, Action action) {
+			var item = new MenuFlyoutItem { Text = text };
+			ToolTipService.SetToolTip(item, tip);
+			item.Click += (_, _) => action();
+			menu.Items.Add(item);
+		}
+
+		menu.Items.Add(new MenuFlyoutSeparator());
+		Add($"Copy {noun}", "Paste (right-click a folder) makes a copy of it there. Ctrl+Z undoes the paste.", () => HoldOnClipboard(sources, cut: false));
+		Add($"Cut {noun}", "Paste (right-click a folder) moves it there. Until then it shows in another colour. Ctrl+Z undoes the move.", () => HoldOnClipboard(sources, cut: true));
+
+		if (held is null) {
+			return;
+		}
+
+		var what = held.Paths.Count == 1 ? (Directory.Exists(held.Paths[0]) ? "folder" : "file") : $"{held.Paths.Count:N0} items";
+		var into = entry.Folder;
+		var names = string.Join(", ", held.Paths.Take(3).Select(PanelKit.DisplayName)) + (held.Paths.Count > 3 ? ", …" : "");
+
+		Add($"Paste {what} here{where}", $"{(held.Cut ? "Moves" : "Copies")} {names} into {PanelKit.DisplayName(into)}. Ctrl+Z undoes it.", () => PasteAsync(into).Forget(Host, "Pasting"));
+
+		if (held.Cut) {
+			Add("Cancel cut", "Drops the cut: nothing moves, and the colour goes back.", ClearClipboard);
+		}
+	}
+
+	private void HoldOnClipboard(List<string> paths, bool cut) {
+		SetClipboard(cut, paths);
+		var what = paths.Count == 1 ? $"\"{PanelKit.DisplayName(paths[0])}\"" : $"{paths.Count:N0} items";
+
+		status.Text = cut
+			? $"Cut {what} - right-click a folder and Paste moves it there. Ctrl+Z undoes the move."
+			: $"Copied {what} - right-click a folder and Paste makes a copy there. Ctrl+Z undoes the paste.";
+	}
+
+	// Each copied item is a /copy, each cut one a /move, newest undone first by Ctrl+Z. A cut that went
+	// through is dropped from the clipboard (what moved is no longer where it was); one that didn't stays,
+	// so it can be pasted somewhere else. A copy stays, to paste again.
+	private async Task PasteAsync(string destination) {
+		if (ReadClipboard() is not { } held) {
+			return;
+		}
+
+		var target = await TargetAsync(destination);
+		var command = held.Cut ? "/move" : "/copy";
+		var inDestination = false;
+		var touched = new List<string> { destination };
+
+		foreach (var path in held.Paths) {
+			if (!File.Exists(path) && !Directory.Exists(path)) {
+				status.Text = $"{PanelKit.DisplayName(path)} is gone - skipped.";
+				continue;
+			}
+
+			// The first one makes the destination the window's folder; the rest are already there.
+			await Host.RunInWindowAsync(target, $"{command} --path={Quote(path)}", inDestination ? null : destination);
+			inDestination = true;
+
+			if (held.Cut && Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(path)) is { } parent) {
+				touched.Add(parent);
+			}
+		}
+
+		if (held.Cut) {
+			var left = held.Paths.Where(path => File.Exists(path) || Directory.Exists(path)).ToList();
+
+			if (left.Count == 0) {
+				ClearClipboard();
+			} else {
+				SetClipboard(true, left);
+			}
+		}
+
+		await RefreshFoldersAsync(touched, destination);
+		status.Text = $"Pasted into {PanelKit.DisplayName(destination)} - the command window shows what happened. Ctrl+Z undoes it.";
+	}
+
+	// Ctrl+Z (and Undo last change): the last change the Send-to window's Shell made, reversed. A window
+	// that was just opened has no history, so with none picked there is nothing to undo.
+	private async Task UndoLastAsync() {
+		if (SelectedTarget is not { } target) {
+			status.Text = "No Send-to window, so there is nothing to undo.";
+			return;
+		}
+
+		await Host.WhenReadyAsync(target);
+		await Host.RunInWindowAsync(target, "/undo");
+		Rebuild();
+	}
+
+	// These folders' rows, listed again wherever they're loaded (a folder can be in the tree more than
+	// once), shallowest first: listing a folder starts its rows over, so a deeper one is found anew
+	// afterwards. The folder pasted into opens, to show what came in; the others stay as they were.
+	private async Task RefreshFoldersAsync(IEnumerable<string> folders, string destination) {
+		foreach (var folder in folders.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(path => path.Length)) {
+			var isDestination = SamePath(folder, destination);
+			var nodes = AllNodes(tree.RootNodes).Where(node => node.Content is FolderEntry { IsFile: false } entry && SamePath(entry.Path, folder)).ToList();
+
+			foreach (var node in nodes) {
+				var entry = (FolderEntry)node.Content;
+
+				if (entry.Loading is null) {
+					// Not read yet: it will list what is there when it's opened.
+					if (isDestination) {
+						await ExpandWhenLoadedAsync(node, entry);
+					}
+
+					continue;
+				}
+
+				var wasOpen = node.IsExpanded;
+				await ReloadAsync(node, entry);
+				node.IsExpanded = wasOpen || isDestination;
+			}
+		}
+	}
+
+	private static IEnumerable<TreeViewNode> AllNodes(IEnumerable<TreeViewNode> nodes) {
+		foreach (var node in nodes) {
+			yield return node;
+
+			foreach (var child in AllNodes(node.Children)) {
+				yield return child;
+			}
+		}
 	}
 
 	// Quotes a path for a --flag="..." value. On Windows the command
