@@ -876,12 +876,12 @@ function render() {
 
 	if (!F.id) {
 		titleEl.textContent = 'Shared with you';
-		view.replaceChildren(
+		view.replaceChildren(...[
 			linkProblem,
 			h('div', { class: 'card' },
 				h('h3', { text: 'Open your link' }),
 				h('p', { class: 'note', text: "This page shows what someone shared with you from their Alexander. Open the link they sent you (it ends in #alxg1.…) and it will show here." }),
-				h('p', { class: 'note', text: 'If you opened that link and see this, the link may be damaged or cut short: ask for it again.' })));
+				h('p', { class: 'note', text: 'If you opened that link and see this, the link may be damaged or cut short: ask for it again.' }))].filter(Boolean));
 		return;
 	}
 
@@ -910,7 +910,7 @@ function render() {
 		kids.push(h('div', { class: 'sub fresh', text: F.at ? `Updated ${ago(F.at)}` : '' }), ...F.data.workers.map(worker => workerCard(worker, F.data)));
 	}
 
-	view.replaceChildren(...kids);
+	view.replaceChildren(...kids.filter(Boolean));
 }
 
 document.addEventListener('focusout', () => { setTimeout(() => { if (F.pending && !typing()) { render(); } }, 120); });
