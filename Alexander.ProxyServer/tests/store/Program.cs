@@ -370,10 +370,10 @@ async Task Guests(string label, Func<Func<string, bool>?, IGuestBook> make, Func
 
 	Console.WriteLine(" the name a friend gives");
 	Check("a plain name is kept", (await book.SetNameAsync("dave1a", "  Dave   Jones ", at)) is ("Dave Jones", null));
-	Check("control, format and bidi characters are dropped", (await book.SetNameAsync("erin2b", "Er‮in​\u0000\r\n", at)) is ("Erin", null));
+	Check("control, format and bidi characters are dropped", (await book.SetNameAsync("erin2b", "Er\u202Ein\u200B\u0000\r\n", at)) is ("Erin", null));
 	Check("markup is not removed (pages and panels escape it) but is cut at 24 characters", (await book.SetNameAsync("erin2b", "<img src=x onerror=alert(1)> and more and more", at)) is (var markup, null) && markup!.Length == 24 && markup.StartsWith("<img", StringComparison.Ordinal), "");
-	Check("an emoji is not cut in two", (await book.SetNameAsync("erin2b", string.Concat(Enumerable.Repeat("\U0001F600", 40)), at)).Name is { } emoji && new System.Globalization.StringInfo(emoji).LengthInTextElements == 24 && !emoji.Any(char.IsLowSurrogate) == false);
-	Check("nothing left after cleaning is refused", (await book.SetNameAsync("dave1a", "​ \n\t", at)) is (null, "give a name"));
+	Check("an emoji is not cut in two", (await book.SetNameAsync("erin2b", string.Concat(Enumerable.Repeat("\U0001F600", 40)), at)).Name is { } emoji && new System.Globalization.StringInfo(emoji).LengthInTextElements == 24 && emoji.Length == 48);
+	Check("nothing left after cleaning is refused", (await book.SetNameAsync("dave1a", "\u200B \n\t", at)) is (null, "give a name"));
 	Check("a key that isn't there is refused", (await book.SetNameAsync("nobody", "X", at)) is (null, "unknown key"));
 	Check("the same name again is no change", (await book.SetNameAsync("dave1a", "Dave Jones", at)) is ("Dave Jones", null));
 
@@ -385,7 +385,7 @@ async Task Guests(string label, Func<Func<string, bool>?, IGuestBook> make, Func
 		}
 	}
 
-	Check("name changes are limited (5 an hour: the first two above and three more, then refused)", limited >= 6 && limited <= 9, limited.ToString());
+	Check("name changes are limited (5 an hour: Dave's first name above and four more, then refused)", limited == 8, limited.ToString());
 	Check("an hour later it takes names again", (await book.SetNameAsync("dave1a", "Dave later", at.AddHours(2))).Name == "Dave later");
 	Check("another friend's allowance is their own", (await book.SetNameAsync("erin2b", "Erin again", at.AddHours(2))).Name == "Erin again");
 
@@ -420,7 +420,8 @@ async Task Guests(string label, Func<Func<string, bool>?, IGuestBook> make, Func
 		Check("a friend added again has no name yet", (await book.ProfileAsync("dave1a"))?.Name == "" && (await book.ProfileAsync("dave1a"))?.Visits == 0);
 	}
 
-	if (make(null) is { } fresh && makeOther is not null) {
+	if (makeOther is not null) {
+		var fresh = makeOther(null);
 		await fresh.SyncAsync(DateTimeOffset.UtcNow);
 		Check("an instance that starts later begins with the list", fresh.Keys.Count == 2);
 	}
@@ -430,6 +431,9 @@ async Task Guests(string label, Func<Func<string, bool>?, IGuestBook> make, Func
 await Contract("in-memory stores", options => Task.FromResult(InMemory(options)), real: false);
 await Contract("shared stores over a fake table (one instance)", options => Task.FromResult(OverTable(new MemoryTable(), options)), real: false);
 await Instances("fake table", () => Task.FromResult<IRelayTable>(new MemoryTable()));
+await Guests("in-memory book", taken => new GuestBook(taken), null);
+var guestTable = new MemoryTable();
+await Guests("shared book over a fake table (two instances)", taken => new SharedGuestBook(guestTable, taken, TimeSpan.Zero, TimeSpan.Zero), taken => new SharedGuestBook(guestTable, taken, TimeSpan.Zero, TimeSpan.Zero));
 
 if (Environment.GetEnvironmentVariable("ALX_TEST_TABLE") is { Length: > 0 } name) {
 	if (!name.EndsWith("-test", StringComparison.Ordinal)) {
@@ -446,6 +450,8 @@ if (Environment.GetEnvironmentVariable("ALX_TEST_TABLE") is { Length: > 0 } name
 
 		await Contract($"shared stores over the real DynamoDB table {name} (one instance)", async options => OverTable(await Emptied(), options), real: true);
 		await Instances($"real DynamoDB table {name}", Emptied);
+		var guestReal = await Emptied();
+		await Guests($"real DynamoDB table {name}", taken => new SharedGuestBook(guestReal, taken, TimeSpan.Zero, TimeSpan.Zero), taken => new SharedGuestBook(guestReal, taken, TimeSpan.Zero, TimeSpan.Zero));
 		await Emptier.Empty(name, Environment.GetEnvironmentVariable("ALX_TEST_REGION") ?? "");
 	}
 }
