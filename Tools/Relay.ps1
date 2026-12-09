@@ -2,6 +2,7 @@
 #
 #   .\Tools\Relay.ps1 status               how the relay stands (what Alexander's agent last wrote)
 #   .\Tools\Relay.ps1 pair                 puts the phone's pairing code on the clipboard (add -Show to print it: it holds keys)
+#   .\Tools\Relay.ps1 widget               puts the home-screen widget's code on the clipboard (read-only keys, no signing secret; -Show prints it)
 #   .\Tools\Relay.ps1 enable | disable     the whole relay on or off (Alexander notices within seconds)
 #   .\Tools\Relay.ps1 enable -Target NAME  one server on or off
 #   .\Tools\Relay.ps1 revoke KEYID         a phone key stops working on every server (the id is in targets.json / the panel)
@@ -12,7 +13,7 @@
 # protected for this Windows user. Nothing here talks to a cloud; the agent inside Alexander does.
 [CmdletBinding()]
 param(
-	[Parameter(Position = 0)][ValidateSet('status', 'pair', 'enable', 'disable', 'revoke', 'log', 'newsecret')][string]$Command = 'status',
+	[Parameter(Position = 0)][ValidateSet('status', 'pair', 'widget', 'enable', 'disable', 'revoke', 'log', 'newsecret')][string]$Command = 'status',
 	[Parameter(Position = 1)][string]$Argument = '',
 	[string]$Target = '',
 	[int]$Lines = 40,
@@ -86,6 +87,28 @@ switch ($Command) {
 		Set-Clipboard -Value $code
 		Write-Host ("The pairing code ({0} characters) is on the clipboard. Paste it into the phone app at the relay address, then clear the clipboard." -f $code.Length)
 		Write-Host 'It holds the phone keys and the signing secret: paste it nowhere else.'
+
+		if ($Show) { Write-Host $code }
+	}
+
+	'widget' {
+		$config = Read-Config
+
+		# Only the READ-ONLY widget key of each enabled server: never a phone key, never the signing secret. So a widget (or a code that leaks)
+		# can look at the state but can't send the PC anything.
+		$targets = @(foreach ($t in @($config.targets) | Where-Object { $_.enabled -and $_.PSObject.Properties['widgetKey'] -and $_.widgetKey }) {
+			[ordered]@{ name = $t.name; url = $t.url; key = Unprotect-ForCurrentUser $t.widgetKey }
+		})
+
+		if ($targets.Count -eq 0) {
+			throw 'No enabled server has a widget key yet. Deploy it again (Deploy-Aws.ps1 -Go -Update) and let Alexander pick the key up; a server deployed fresh already has one.'
+		}
+
+		$code = 'alxw1.' + (ConvertTo-Base64Url ([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject ([ordered]@{ v = 1; targets = $targets }) -Depth 5 -Compress))))
+
+		Set-Clipboard -Value $code
+		Write-Host ("The widget code ({0} characters, {1} server{2}) is on the clipboard. Paste it into the widget app on the phone, then clear the clipboard." -f $code.Length, $targets.Count, $(if ($targets.Count -eq 1) { '' } else { 's' }))
+		Write-Host 'It holds a read-only key: it can show the state, it cannot send anything. Paste it nowhere else.'
 
 		if ($Show) { Write-Host $code }
 	}
