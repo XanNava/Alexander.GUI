@@ -19,10 +19,15 @@ public sealed record UsageSnapshot(string Period, DateTimeOffset ResetAt, string
 // Level: "ok" below NearPercent of every limit, "near" from NearPercent, "over" from StopPercent (the relay then refuses all
 // but /healthz, /v1/status and what the PC needs to say where to go). Counted in memory and, with a DataDir, kept in usage.json;
 // a relay that restarts without one starts from zero - the PC remembers what it last read here and gives it back (Seed).
+// With a shared store (SharedUsage) every instance adds only what it counted since its last visit to the store's total and
+// takes the total back, so the numbers are the whole relay's, not one instance's.
 public sealed class UsageMeter(RelayOptions options, TimeProvider? clock = null) {
 	public const string Ok = "ok";
 	public const string Near = "near";
 	public const string Over = "over";
+
+	// The five counters, in the order they are kept and sent to a shared store.
+	public const int CountRequests = 0, CountBytesIn = 1, CountBytesOut = 2, CountCpu = 3, CountAwake = 4, Counters = 5;
 
 	private readonly TimeProvider time = clock ?? TimeProvider.System;
 	private readonly object gate = new();
@@ -30,6 +35,9 @@ public sealed class UsageMeter(RelayOptions options, TimeProvider? clock = null)
 	private DateTimeOffset resetAt;
 	private long requests, bytesIn, bytesOut;
 	private double cpuSeconds, awakeSeconds;
+
+	// The shared store's total as of the last visit (what this instance has already given it, and what others had added).
+	private readonly double[] synced = new double[Counters];
 	private TimeSpan lastCpu = Environment.CpuUsage.TotalTime;
 	private DateTimeOffset awakeUntil = DateTimeOffset.MinValue;
 	private bool dirty;
@@ -100,6 +108,49 @@ public sealed class UsageMeter(RelayOptions options, TimeProvider? clock = null)
 		}
 	}
 
+	// A shared store: what this instance counted since its last visit (to add to the store's total).
+	public (string Period, double[] Delta) TakeDelta() {
+		lock (gate) {
+			Roll(time.GetUtcNow());
+			var now = Current();
+			var delta = new double[Counters];
+
+			for (var i = 0; i < Counters; i++) {
+				delta[i] = Math.Max(0, now[i] - synced[i]);
+			}
+
+			return (period, delta);
+		}
+	}
+
+	// A shared store: its total after our `sent` was added. Takes in what the other instances added, keeps what was counted here
+	// since TakeDelta. Ignored when the period has rolled over meanwhile (the next visit starts the new one).
+	public void Reconcile(string syncedPeriod, double[] sent, double[] total) {
+		lock (gate) {
+			Roll(time.GetUtcNow());
+
+			if (syncedPeriod != period) {
+				return;
+			}
+
+			var now = Current();
+
+			for (var i = 0; i < Counters; i++) {
+				// Others added (total - what we knew - what we sent); a store that was wiped makes that negative, which is right too.
+				now[i] += total[i] - synced[i] - sent[i];
+				synced[i] = total[i];
+			}
+
+			requests = (long)Math.Max(0, now[CountRequests]);
+			bytesIn = (long)Math.Max(0, now[CountBytesIn]);
+			bytesOut = (long)Math.Max(0, now[CountBytesOut]);
+			cpuSeconds = Math.Max(0, now[CountCpu]);
+			awakeSeconds = Math.Max(0, now[CountAwake]);
+		}
+	}
+
+	private double[] Current() => [requests, bytesIn, bytesOut, cpuSeconds, awakeSeconds];
+
 	public void Load(string file) {
 		try {
 			if (!File.Exists(file) || JsonSerializer.Deserialize<Saved>(File.ReadAllText(file), new JsonSerializerOptions(JsonSerializerDefaults.Web)) is not { } saved) {
@@ -168,6 +219,7 @@ public sealed class UsageMeter(RelayOptions options, TimeProvider? clock = null)
 		resetAt = day ? new DateTimeOffset(utc.Date.AddDays(1), TimeSpan.Zero) : new DateTimeOffset(new DateTime(utc.Year, utc.Month, 1, 0, 0, 0, DateTimeKind.Utc).AddMonths(1), TimeSpan.Zero);
 		requests = bytesIn = bytesOut = 0;
 		cpuSeconds = awakeSeconds = 0;
+		Array.Clear(synced);
 		dirty = true;
 	}
 
