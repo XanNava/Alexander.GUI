@@ -78,7 +78,9 @@ $res = Join-Path $Work 'res'
 Copy-Item (Join-Path $here 'res') $res -Recurse
 $icon = Join-Path $here '..\web\icon-192.png'
 if (-not (Test-Path $icon)) { throw "The phone app's icon is missing: $icon" }
-Copy-Item $icon (Join-Path $res 'drawable\ic_launcher.png')
+# 192 px is 48 dp at xxxhdpi.
+New-Item -ItemType Directory -Force (Join-Path $res 'drawable-xxxhdpi') | Out-Null
+Copy-Item $icon (Join-Path $res 'drawable-xxxhdpi\ic_launcher.png')
 
 $versionCode = [int](([DateTime]::UtcNow - [DateTime]'2026-01-01').TotalMinutes)
 $versionName = '1.0'
