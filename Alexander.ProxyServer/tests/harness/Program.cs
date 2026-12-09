@@ -104,8 +104,15 @@ try {
 
 	// --- the fake phone API behind the agent -------------------------------------------------------------------------------
 	var calls = new ConcurrentQueue<string>();
+	var shareJson = new ConcurrentDictionary<string, string>();
+	var friendCalls = new ConcurrentQueue<(string Path, string Who, string Body)>();
 	var projectsJson = "{\"projects\":[{\"id\":\"p1\",\"name\":\"One\",\"workers\":2}]}";
 	var widgetJson = "{\"projects\":1,\"workers\":2,\"running\":1,\"waiting\":0,\"failed\":0,\"runningNames\":[\"Build\"],\"waitingNames\":[]}";
+
+	(int, string) Friend(string path, string who, string body) {
+		friendCalls.Enqueue((path, who, body));
+		return (200, path.EndsWith("/continue") ? "{\"state\":\"running\"}" : "{\"saved\":1}");
+	}
 
 	Task<(int, string)> Fake(string method, string path, string query, string body, string who, bool stepUp, CancellationToken token) {
 		calls.Enqueue($"{method} {path} {who}");
@@ -114,6 +121,8 @@ try {
 			("GET", "/v1/runs") => (200, "{\"running\":[],\"recent\":[]}"),
 			("GET", "/v1/usage") => (200, "{\"capPercent\":80}"),
 			("GET", "/v1/widget") => (200, widgetJson),
+			("GET", var p) when p.StartsWith("/v1/friends/") && p.EndsWith("/share") => shareJson.TryGetValue(p.Split('/')[3], out var share) ? (200, share) : (404, "{\"error\":\"no such friend\"}"),
+			("POST", var p) when p.StartsWith("/v1/friends/") => Friend(p, who, body),
 			("GET", var p) when p.StartsWith("/v1/projects/") => (200, "{\"workers\":[{\"id\":\"w1\",\"name\":\"Build\"}]}"),
 			("POST", "/v1/runs") => (202, "{\"started\":true,\"echo\":" + JsonSerializer.Serialize(body) + "}"),
 			_ => (404, "{\"error\":\"not found\"}")
@@ -305,6 +314,153 @@ try {
 	Check("the agent stays on B", agent.Status().Active == "relay-b");
 	Check("the panel's view of A is near/over, B active", agent.Status().Targets.First(t => t.Name == "relay-a").Level is "over" or "near" && agent.Status().Targets.First(t => t.Name == "relay-b").State == "active");
 
+	// --- friends ---------------------------------------------------------------------------------------------------------
+	Console.WriteLine("\n== friends: a token that sees only what is shared with it ==");
+	var made = agent.Friends.Create("Dave from work", 30, [("relay-b", UrlB), ("relay-a", UrlA)]);
+	var friend = made.Friend!;
+	var link = JsonNode.Parse(Encoding.UTF8.GetString(RelayCommandGuard.FromBase64Url(made.Code![6..])!))!;
+	var friendKey = link["key"]!.GetValue<string>();
+	var friendSignText = link["sign"]!.GetValue<string>();
+	var friendSecret = RelayCommandGuard.FromBase64Url(friendSignText)!;
+	Check("a token is made: a code (alxg1.), a key that carries its id, a 32-byte signing secret, the servers", made.Code!.StartsWith("alxg1.") && friendKey.StartsWith($"alxr_{friend.Id}_") && friendSecret.Length == 32 && link["targets"]!.AsArray().Count == 2 && link["id"]!.GetValue<string>() == friend.Id);
+	Check("it expires in 30 days", friend.Expires is { } until && Math.Abs((until - DateTimeOffset.UtcNow).TotalDays - 30) < 0.01);
+	Check("a token needs a label", agent.Friends.Create("   ", 30, [("relay-b", UrlB)]).Error is not null);
+	var friendsText = File.ReadAllText(Path.Combine(folder, "friends.json"));
+	Check("friends.json keeps the hash, never the key, and the signing secret only protected", friendsText.Contains(Hash(friendKey)) && !friendsText.Contains(friendKey) && !friendsText.Contains(friendSignText));
+	Check("the secret in friends.json opens with the PC's own protection", Encoding.UTF8.GetString(Unprotect(Convert.FromBase64String(friend.Sign))!) == friendSignText);
+
+	Check("the relay accepts the new friend's key within seconds (the PC registers it)", await WaitFor(async () => { await StatusOf(UrlB, phoneB.Key); return (await Get(UrlB, "/v1/status", friendKey)).Status == 200; }, 25));
+
+	shareJson[friend.Id] = "{\"v\":1,\"workers\":[{\"id\":\"sAAA\",\"name\":\"Backup\",\"state\":\"ok\"}]}";
+	Check("what the PC puts out for the friend arrives on the friend's own channel", await WaitFor(async () => { await StatusOf(UrlB, phoneB.Key); return (await Get(UrlB, $"/v1/state/share-{friend.Id}", friendKey)) is { Status: 200 } s && s.Body.Contains("Backup"); }, 30));
+	Check("the PC asked its phone API for exactly that friend's share, as itself", calls.Contains($"GET /v1/friends/{friend.Id}/share relay:snapshot"));
+
+	foreach (var channel in new[] { "projects", "runs", "usage", "widget", "share-zzzzzzzz" }) {
+		Check($"the friend can't read /v1/state/{channel} (403)", (await Get(UrlB, $"/v1/state/{channel}", friendKey)).Status == 403);
+	}
+
+	Check("the friend can't pull the PC's work (403)", await Send(UrlB, "GET", "/v1/agent/next?wait=0", friendKey) == 403);
+	Check("the friend can't overwrite their own channel (403)", await Send(UrlB, "PUT", $"/v1/state/share-{friend.Id}", friendKey, "{\"workers\":[]}") == 403);
+	Check("the friend can't read the server's log (403)", await Send(UrlB, "GET", "/v1/logs?n=3", friendKey) == 403);
+	Check("the friend can't register keys (403)", await Send(UrlB, "PUT", "/v1/agent/guests", friendKey, "{\"keys\":[]}") == 403);
+
+	// the second friend: nothing of Dave's is theirs
+	var erinMade = agent.Friends.Create("Erin", 30, [("relay-b", UrlB)]);
+	var erin = erinMade.Friend!;
+	var erinLink = JsonNode.Parse(Encoding.UTF8.GetString(RelayCommandGuard.FromBase64Url(erinMade.Code![6..])!))!;
+	var erinKey = erinLink["key"]!.GetValue<string>();
+	var erinSecret = RelayCommandGuard.FromBase64Url(erinLink["sign"]!.GetValue<string>())!;
+	shareJson[erin.Id] = "{\"v\":1,\"workers\":[{\"id\":\"sBBB\",\"name\":\"Erin's own\",\"state\":\"idle\"}]}";
+	Check("a second friend reads their own channel", await WaitFor(async () => { await StatusOf(UrlB, phoneB.Key); return (await Get(UrlB, $"/v1/state/share-{erin.Id}", erinKey)) is { Status: 200 } s && s.Body.Contains("Erin's own"); }, 30));
+	Check("and not the first friend's (403), nor the first theirs", (await Get(UrlB, $"/v1/state/share-{friend.Id}", erinKey)).Status == 403 && (await Get(UrlB, $"/v1/state/share-{erin.Id}", friendKey)).Status == 403);
+	var friendStatus = await Get(UrlB, "/v1/status", friendKey);
+	Check("a friend's status names only their own channel and shows no queue", JsonNode.Parse(friendStatus.Body)!["channels"]!.AsObject().Select(pair => pair.Key).SequenceEqual([$"share-{friend.Id}"]) && !friendStatus.Body.Contains(erin.Id) && JsonNode.Parse(friendStatus.Body)!["queue"] is null, friendStatus.Body);
+
+	// the friend's own commands
+	RelayCommand FriendMake(string path, string body, byte[]? key = null) => Make("POST", path, "", body, null, null, key ?? friendSecret);
+	var friendCallsBefore = friendCalls.Count;
+	var answered = await Phone(UrlB, friendKey, "POST", "/v1/guest/answers", signed: FriendMake("/v1/guest/answers", "{\"worker\":\"sAAA\",\"command\":0,\"reply\":\"hello\"}"));
+	Check("a friend's signed answer reaches the phone API on the friends' door, as who=relay:friend", answered.Status == 200 && friendCalls.Any(c => c.Path == $"/v1/friends/{friend.Id}/answers" && c.Who == "relay:friend" && c.Body.Contains("hello")), $"{answered}");
+	var carried = await Phone(UrlB, friendKey, "POST", "/v1/guest/continue", signed: FriendMake("/v1/guest/continue", "{\"worker\":\"sAAA\",\"command\":0}"));
+	Check("and a continue", carried.Status == 200 && friendCalls.Any(c => c.Path == $"/v1/friends/{friend.Id}/continue" && c.Who == "relay:friend"), $"{carried}");
+	Check("the PC counts them", agent.Status().CommandsDone >= 4);
+
+	var postsBefore = calls.Count(c => c.StartsWith("POST "));
+
+	foreach (var route in new[] { "/v1/runs", "/v1/projects", "/v1/workers/x/continue", "/v1/workers/x/answers", "/v1/friends", "/v1/shares", "/v1/guest/anything", "/v1/guest/answers/../../runs" }) {
+		var denied = await Phone(UrlB, friendKey, "POST", route, signed: FriendMake(route, "{}"));
+		Check($"a friend's command for {route} goes no further (403 or 404)", denied.Status is 403 or 404, $"{denied}");
+	}
+
+	Check("none of them reached the phone API", calls.Count(c => c.StartsWith("POST ")) == postsBefore && friendCalls.Count == friendCallsBefore + 2);
+
+	var wrongSecret = await Phone(UrlB, friendKey, "POST", "/v1/guest/answers", signed: Make("POST", "/v1/guest/answers", body: "{\"worker\":\"sAAA\",\"command\":0,\"reply\":\"x\"}"));
+	Check("a friend's command signed with the PHONE's secret is refused by the PC (403)", wrongSecret.Status == 403, $"{wrongSecret}");
+	var others = await Phone(UrlB, friendKey, "POST", "/v1/guest/answers", signed: FriendMake("/v1/guest/answers", "{\"worker\":\"sAAA\",\"command\":0,\"reply\":\"x\"}", erinSecret));
+	Check("signed with another friend's secret: refused (403)", others.Status == 403, $"{others}");
+	var ownerAtDoor = await Phone(UrlB, phoneB.Key, "POST", "/v1/guest/answers", signed: Make("POST", "/v1/guest/answers", body: "{\"worker\":\"sAAA\",\"command\":0,\"reply\":\"x\"}"));
+	Check("the owner's phone key has no business at the friends' door (403)", ownerAtDoor.Status == 403, $"{ownerAtDoor}");
+	var big = await Phone(UrlB, friendKey, "POST", "/v1/guest/answers", signed: FriendMake("/v1/guest/answers", "{\"worker\":\"sAAA\",\"command\":0,\"reply\":\"" + new string('x', 9000) + "\"}"));
+	Check("a friend's body over 8000 characters is refused (413)", big.Status == 413, $"{big}");
+	Check("nothing of that reached the phone API either", friendCalls.Count == friendCallsBefore + 2 && calls.Count(c => c.StartsWith("POST ")) == postsBefore);
+
+	var limited = 0;
+
+	for (var i = 0; i < 8 && limited == 0; i++) {
+		var r = await Phone(UrlB, friendKey, "POST", "/v1/guest/continue", signed: FriendMake("/v1/guest/continue", "{\"worker\":\"sAAA\",\"command\":0}"));
+		limited = r.Status == 429 ? i + 2 : 0;
+	}
+
+	Check("a friend may start 6 runs an hour: the 7th is refused (429)", limited == 7, $"first refusal at run {limited}");
+
+	// the same guard, the same command twice
+	var onceGuard = agent.Friends.GuardFor(erin.Id, DateTimeOffset.UtcNow)!;
+	var once = FriendMake("/v1/guest/answers", "{\"worker\":\"sBBB\",\"command\":0,\"reply\":\"x\"}", erinSecret);
+	Check("a friend's command can't be played again (409)", onceGuard.Check(once, DateTimeOffset.UtcNow) is null && onceGuard.Check(once, DateTimeOffset.UtcNow) is { Status: 409 });
+
+	// the name
+	Check("a friend gives their name", await Send(UrlB, "PUT", "/v1/guest/me", friendKey, "{\"name\":\"  Dave   Jones \"}") == 200);
+	Check("it reaches the PC's list, with when they came and how often", await WaitFor(async () => { await StatusOf(UrlB, phoneB.Key); agent.RequestFriendProfiles(); return agent.Friends.Get(friend.Id) is { Name: "Dave Jones", Visits: > 0 } f && f.LastSeen is not null && f.FirstSeen is not null; }, 70), JsonSerializer.Serialize(agent.Friends.Get(friend.Id)));
+	Check("the other friend has no name and no visits recorded yet beyond their own", agent.Friends.Get(erin.Id) is { Name: "" });
+
+	// what is shared
+	agent.Friends.Share([friend.Id], ["p1.QUJD", "p1.REVG"], true);
+	agent.Friends.Share([erin.Id], ["p1.QUJD"], true);
+	var daveShares = agent.Friends.Get(friend.Id)!.Shares;
+	Check("sharing adds the workers to that friend", daveShares.SequenceEqual(["p1.QUJD", "p1.REVG"]) && agent.Friends.Get(erin.Id)!.Shares.SequenceEqual(["p1.QUJD"]));
+	Check("a worker has its own opaque id for each friend, the same each time, that holds nothing of the real id", FriendRules.ShareId(friend.Id, "p1.QUJD") == FriendRules.ShareId(friend.Id, "p1.QUJD") && FriendRules.ShareId(friend.Id, "p1.QUJD") != FriendRules.ShareId(erin.Id, "p1.QUJD") && !FriendRules.ShareId(friend.Id, "p1.QUJD").Contains("QUJD") && FriendRules.ShareId(friend.Id, "p1.QUJD").Length == 12);
+	Check("a share id finds the real worker only among what was shared with that friend", FriendRules.FindShare(agent.Friends.Get(friend.Id)!, FriendRules.ShareId(friend.Id, "p1.REVG")) == "p1.REVG" && FriendRules.FindShare(agent.Friends.Get(erin.Id)!, FriendRules.ShareId(friend.Id, "p1.REVG")) is null && FriendRules.FindShare(agent.Friends.Get(erin.Id)!, FriendRules.ShareId(erin.Id, "p1.REVG")) is null && FriendRules.FindShare(agent.Friends.Get(friend.Id)!, null) is null);
+	Check("taking a share away", agent.Friends.Share([friend.Id], ["p1.REVG"], false) == 1 && agent.Friends.Get(friend.Id)!.Shares.SequenceEqual(["p1.QUJD"]));
+	Check("sharing the same worker twice changes nothing", agent.Friends.Share([friend.Id], ["p1.QUJD"], true) == 0);
+	Check("a friend can't hold more than 40 shares", agent.Friends.Share([friend.Id], Enumerable.Range(0, 60).Select(i => $"p1.W{i}"), true) == 39 && agent.Friends.Get(friend.Id)!.Shares.Count == 40);
+	agent.Friends.SetShares(friend.Id, []);
+
+	// what the friend door accepts
+	var good = FriendRules.AnswerBody(JsonNode.Parse("{\"worker\":\"sAAA\",\"command\":2,\"answers\":[{\"i\":0,\"answer\":\"yes\"},{\"i\":1,\"answer\":\"no\"}],\"reply\":\"thanks\",\"confirm\":\"Backup\",\"path\":\"C:\\\\x\"}") as JsonObject);
+	Check("a friend's answers become only the step, the answers and the reply", good.Body is not null && good.Body.Select(pair => pair.Key).Order().SequenceEqual(["answers", "command", "reply"]) && good.Body["command"]!.GetValue<int>() == 2 && good.Body["answers"]!.AsArray().Count == 2, good.Error);
+	Check("what the friend adds (confirm, path) is dropped", !good.Body!.ToJsonString().Contains("confirm") && !good.Body.ToJsonString().Contains("sAAA"));
+	Check("an answer over 1000 characters is refused", FriendRules.AnswerBody(JsonNode.Parse("{\"command\":0,\"answers\":[{\"i\":0,\"answer\":\"" + new string('a', 1001) + "\"}]}") as JsonObject).Error is not null);
+	Check("a reply over 2000 characters is refused", FriendRules.AnswerBody(JsonNode.Parse("{\"command\":0,\"reply\":\"" + new string('a', 2001) + "\"}") as JsonObject).Error is not null);
+	Check("nothing to send, no step, or not an object: refused", FriendRules.AnswerBody(JsonNode.Parse("{\"command\":0}") as JsonObject).Error is not null && FriendRules.AnswerBody(JsonNode.Parse("{\"reply\":\"x\"}") as JsonObject).Error is not null && FriendRules.AnswerBody(null).Error is not null && FriendRules.AnswerBody(JsonNode.Parse("{\"command\":-1,\"reply\":\"x\"}") as JsonObject).Error is not null);
+	Check("continue is only the step", FriendRules.ContinueBody(JsonNode.Parse("{\"worker\":\"x\",\"command\":3,\"confirm\":\"y\"}") as JsonObject) is { Body: { } continued } && continued.ToJsonString() == "{\"command\":3}" && FriendRules.ContinueBody(JsonNode.Parse("{}") as JsonObject).Error is not null);
+
+	// a name from a stranger
+	Check("a name is cleaned: control and bidi characters out, spaces tidied, cut at 24", FriendText.Clean("  Da\u0007ve\r\n \u202Ejones\u200B  ", 24) == "Dave jones" && FriendText.Clean(new string('x', 99), 24).Length == 24 && FriendText.Clean("\u200B \n", 24) == "" && FriendText.Clean(string.Concat(Enumerable.Repeat("\U0001F600", 40)), 24).Length == 48);
+	Check("markup is kept as text (pages and panels escape it)", FriendText.Clean("<b>x</b>", 24) == "<b>x</b>");
+
+	// persistence
+	var reloaded = new FriendStore(folder, Protect, Unprotect);
+	Check("a new store (the next panels load) reads the same friends back", reloaded.List().Select(f => f.Id).Order().SequenceEqual(new[] { friend.Id, erin.Id }.Order()) && reloaded.Get(friend.Id)!.Name == "Dave Jones" && reloaded.Get(friend.Id)!.KeyHash == Hash(friendKey));
+
+	// time
+	var later = DateTimeOffset.UtcNow.AddDays(40);
+	Check("a token past its time is not in the list given to the relay and has no guard", agent.Friends.GuardFor(erin.Id, later) is null && JsonNode.Parse(agent.Friends.RegistryJson(later))!["keys"]!.AsArray().Count == 0 && JsonNode.Parse(agent.Friends.RegistryJson(DateTimeOffset.UtcNow))!["keys"]!.AsArray().Count == 2);
+	var registry = agent.Friends.RegistryJson(DateTimeOffset.UtcNow);
+	Check("the list given to the relay holds ids, labels, hashes and times - never a key or a secret", registry.Contains(Hash(friendKey)) && !registry.Contains(friendKey) && !registry.Contains(friendSignText) && registry.Contains("Dave from work") && registry.Contains("\"expires\""));
+
+	// the limit on friends
+	var tinyFolder = Path.Combine(Path.GetTempPath(), "alx-friends-" + Guid.NewGuid().ToString("N")[..8]);
+	Directory.CreateDirectory(tinyFolder);
+	var tiny = new FriendStore(tinyFolder, Protect, Unprotect);
+	var madeAll = Enumerable.Range(0, FriendStore.MaxFriends).Select(i => tiny.Create("f" + i, 5, [("x", UrlA)])).ToList();
+	Check($"up to {FriendStore.MaxFriends} friends, all with different ids", madeAll.All(m => m.Friend is not null) && madeAll.Select(m => m.Friend!.Id).Distinct().Count() == FriendStore.MaxFriends);
+	Check("the next one is refused", tiny.Create("one too many", 5, [("x", UrlA)]) is { Friend: null, Error: not null });
+	Check("a token with no server to point at is refused", new FriendStore(Path.Combine(tinyFolder, "x"), Protect, Unprotect).Create("a", 5, []).Error is not null);
+	Directory.Delete(tinyFolder, true);
+
+	// taking a friend away
+	Check("the friend's key works before", (await Get(UrlB, "/v1/status", friendKey)).Status == 200);
+	Check("a friend can be taken away", agent.RemoveFriend(friend.Id) && agent.Friends.Get(friend.Id) is null);
+	Check("the key stops on the relay within seconds", await WaitFor(async () => (await Get(UrlB, "/v1/status", friendKey)).Status == 401, 25));
+	var wiped = await Get(UrlB, $"/v1/state/share-{friend.Id}", phoneB.Key);
+	Check("what was put out for them is overwritten", await WaitFor(async () => (await Get(UrlB, $"/v1/state/share-{friend.Id}", phoneB.Key)).Body.Contains("revoked"), 20) && !(await Get(UrlB, $"/v1/state/share-{friend.Id}", phoneB.Key)).Body.Contains("Backup"), wiped.Body);
+	Check("the PC has no guard for them any more", agent.Friends.GuardFor(friend.Id, DateTimeOffset.UtcNow) is null);
+	Check("their id is on the revoked list too, for relays that were away", store.Load().Revoked.Contains(friend.Id));
+	var afterCommand = await Phone(UrlB, friendKey, "POST", "/v1/guest/answers", signed: FriendMake("/v1/guest/answers", "{\"worker\":\"sAAA\",\"command\":0,\"reply\":\"late\"}"));
+	Check("a command with the removed key is refused at the relay (401)", afterCommand.Status == 401, $"{afterCommand}");
+	Check("the other friend carries on", (await Get(UrlB, "/v1/status", erinKey)).Status == 200);
+	Check("the PC's log says a friend was removed, with no key", string.Join("\n", agent.LogLines()).Contains($"friend {friend.Id} removed") && !string.Join("\n", agent.LogLines()).Contains(friendKey));
+
 	// --- B restarts and loses its memory --------------------------------------------------------------------------------
 	Console.WriteLine("\n== B restarts: the PC pushes again ==");
 	procB!.Kill(true); procB.WaitForExit();
@@ -314,6 +470,8 @@ try {
 	Check("B is back", await WaitFor(async () => await Healthy(PortB), 20));
 	Check("the agent comes back to B and pushes the state again (new relay, empty memory)", await WaitFor(async () => agent.Status().Active == "relay-b" && (await StatusOf(UrlB, phoneB.Key))?["channels"] is JsonObject c && c.ContainsKey("projects") && c.ContainsKey("runs"), 150));
 	Check("the widget channel is pushed to the new relay too, and its widget key reads it", await WaitFor(async () => (await Get(UrlB, "/v1/state/widget", widgetB.Key)) is { Status: 200 } w && w.Body.Contains("Deploy"), 40));
+	Check("after the relay forgot everything, the PC registers the friends' keys again, and the friend's channel is back", await WaitFor(async () => { await StatusOf(UrlB, phoneB.Key); return (await Get(UrlB, "/v1/status", erinKey)).Status == 200 && (await Get(UrlB, $"/v1/state/share-{erin.Id}", erinKey)) is { Status: 200 } s && s.Body.Contains("Erin's own"); }, 90));
+	Check("the friend who was taken away before the restart stays gone", (await Get(UrlB, "/v1/status", friendKey)).Status == 401);
 
 	// --- revoking a phone key --------------------------------------------------------------------------------------------
 	Console.WriteLine("\n== revoking, pairing, secrets ==");
@@ -355,6 +513,63 @@ try {
 	Check("the admin key reads the server's log", serverLog.Contains("/v1/agent/handoff") && serverLog.Contains("/v1/state/:id") && allKeys.All(k => !serverLog.Contains(k)), serverLog[^Math.Min(900, serverLog.Length)..]);
 
 	agent.Dispose();
+
+	// --- a relay that doesn't know friends yet ---------------------------------------------------------------------------------
+	Console.WriteLine("\n== a relay deployed before friends existed ==");
+	const int PortOld = 47943;
+	using var old = new HttpListener();
+	old.Prefixes.Add($"http://127.0.0.1:{PortOld}/");
+	old.Start();
+	var oldRequests = new ConcurrentQueue<string>();
+
+	_ = Task.Run(async () => {
+		while (old.IsListening) {
+			HttpListenerContext context;
+
+			try { context = await old.GetContextAsync(); } catch { break; }
+
+			var path = context.Request.Url!.AbsolutePath;
+			oldRequests.Enqueue(context.Request.HttpMethod + " " + path);
+			context.Response.Headers["X-Alexander-Limit"] = "ok";
+			context.Response.ContentType = "application/json";
+			var (code, text) = (context.Request.HttpMethod, path) switch {
+				("GET", "/v1/status") => (200, "{\"name\":\"old\",\"version\":\"1\",\"agent\":{\"online\":false},\"maxWaitS\":0,\"uptimeS\":100,\"pollHintMs\":60000,\"limit\":{\"level\":\"ok\",\"period\":\"2026-12\",\"resetAt\":\"2027-01-01T00:00:00Z\",\"meters\":[]},\"channels\":{}}"),
+				("GET", "/v1/agent/next") => (200, "{\"commands\":[],\"pollHintMs\":60000,\"uptimeS\":100,\"channels\":{}}"),
+				("PUT", var p) when p.StartsWith("/v1/state/") => (200, "{\"version\":1,\"changed\":true}"),
+				("PUT", "/v1/agent/revoked") or ("PUT", "/v1/agent/handoff") => (200, "{\"ok\":true}"),
+				_ => (404, "{\"error\":\"not found\"}")
+			};
+
+			var bytes = Encoding.UTF8.GetBytes(text);
+			context.Response.StatusCode = code;
+			context.Response.ContentLength64 = bytes.Length;
+			await context.Response.OutputStream.WriteAsync(bytes);
+			context.Response.Close();
+		}
+	});
+
+	var folderOld = Path.Combine(Path.GetTempPath(), "alx-relay-harness-" + Guid.NewGuid().ToString("N")[..8]);
+	Directory.CreateDirectory(folderOld);
+	new RelayStore(folderOld).Save(new RelayConfigFile {
+		Enabled = false,
+		Targets = [new RelayTargetConfig { Name = "old-one", Kind = "other", Url = $"http://127.0.0.1:{PortOld}", AgentKeyId = "oldagent", AgentKey = P("alxr_oldagent_" + new string('a', 43)), PhoneKeyId = "oldphone", PhoneKey = P("alxr_oldphone_" + new string('b', 43)) }]
+	});
+
+	var agentOld = new RelayAgent(folderOld, Fake, Protect, Unprotect);
+	agentOld.Start();
+	var oldFriend = agentOld.Friends.Create("Zed", 30, [("old-one", $"http://127.0.0.1:{PortOld}")]).Friend!;
+	agentOld.SetEnabled(true);
+	Check("the PC works through a relay that doesn't know friends", await WaitFor(async () => agentOld.Status().Active == "old-one", 30), JsonSerializer.Serialize(agentOld.Status().Targets.Select(t => new { t.Name, t.State, t.Error })));
+	Check("it learns that this relay has no friends yet, and says so", await WaitFor(async () => agentOld.FriendsUnsupportedTargets().Contains("old-one"), 30));
+	Check("its log says what to do about it", string.Join("\n", agentOld.LogLines()).Contains("doesn't know friends yet"));
+	await Task.Delay(8000);
+	Check("it is not treated as broken: still the active server, no problem, nothing marked down", agentOld.Status() is { Active: "old-one" } status && status.Targets[0].State == "active" && status.Targets[0].Error is null, JsonSerializer.Serialize(agentOld.Status().Targets.Select(t => new { t.Name, t.State, t.Error })));
+	Check("everything else still goes up (projects, runs)", oldRequests.Any(r => r == "PUT /v1/state/projects") && oldRequests.Any(r => r == "PUT /v1/state/runs"));
+	Check("no friend's channel was sent to it, and the guests route was tried once or twice, not hammered", !oldRequests.Any(r => r.Contains("share-")) && oldRequests.Count(r => r == "PUT /v1/agent/guests") <= 2, string.Join(", ", oldRequests.Where(r => r.Contains("guests") || r.Contains("share"))));
+	Check("the friend is kept on this PC for when the relay is updated", agentOld.Friends.Get(oldFriend.Id) is not null);
+	agentOld.Dispose();
+	old.Stop();
+	Directory.Delete(folderOld, true);
 
 	// --- the inbox -------------------------------------------------------------------------------------------------------
 	Console.WriteLine("\n== inbox import ==");
