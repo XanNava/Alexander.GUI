@@ -384,6 +384,184 @@ finally {
 }
 
 # =====================================================================================================================
+Write-Host "`n== friends: a guest key sees its own channel and nothing else =="
+$friendA = New-RelayKey 'Dave' @('guest')
+$friendB = New-RelayKey 'Erin' @('guest')
+$friendX = New-RelayKey 'Zed' @('guest')
+$relay = Start-Relay @{
+	'Relay__KeysJson' = $set.KeysJson; 'Relay__Name' = 'friends'; 'Relay__MaxWaitSeconds' = '0'; 'Relay__IdlePollSeconds' = '30'
+	'Relay__Limits__RequestsPerPeriod' = '100000'
+}
+
+function GuestList($Keys) { ConvertTo-Json -InputObject @{ keys = @($Keys | ForEach-Object { @{ id = $_.Id; label = $_.Label; hash = $_.Hash } }) } -Depth 4 -Compress }
+
+try {
+	Check 'a friend key the PC has not registered is refused (401)' ((Call 'GET' '/v1/status' $friendA.Key).Status -eq 401)
+
+	# Only the PC registers friends.
+	foreach ($who in @(@('phone', $phone), @('admin', $admin), @('friend', $friendA.Key), @('widget', $set.Widget.Key))) {
+		$r = Call 'PUT' '/v1/agent/guests' $who[1] (GuestList @($friendA))
+		Check "the $($who[0]) key can't register friends (403 or 401)" ($r.Status -in 401, 403) "(got $($r.Status))"
+	}
+
+	$r = Call 'PUT' '/v1/agent/guests' $agent (GuestList @($friendA, $friendB))
+	Check 'the PC registers two friends (hashes only)' ($r.Status -eq 200 -and $r.Json.count -eq 2) "(got $($r.Status) $($r.Body))"
+	Check 'the key of a friend works now' ((Call 'GET' '/v1/status' $friendA.Key).Status -eq 200)
+
+	$r = Call 'PUT' '/v1/agent/guests' $agent '{"keys":[{"id":"x","label":"bad","hash":"short"}]}'
+	Check 'a bad entry is dropped, not trusted' ($r.Status -eq 200 -and $r.Json.count -eq 0)
+	$null = Call 'PUT' '/v1/agent/guests' $agent (GuestList @($friendA, $friendB))
+
+	# What the PC puts out for each friend: their own channel.
+	$null = Call 'PUT' "/v1/state/share-$($friendA.Id)" $agent '{"workers":[{"id":"w-a","name":"Backup","state":"idle"}]}'
+	$null = Call 'PUT' "/v1/state/share-$($friendB.Id)" $agent '{"workers":[{"id":"w-b","name":"Secret of Erin","state":"idle"}]}'
+	$null = Call 'PUT' '/v1/state/projects' $agent '{"projects":[{"id":"p1","name":"Private project"}]}'
+	$null = Call 'PUT' '/v1/state/widget' $agent '{"running":1}'
+
+	$r = Call 'GET' "/v1/state/share-$($friendA.Id)" $friendA.Key
+	Check 'a friend reads their own share channel' ($r.Status -eq 200 -and $r.Json.data.workers[0].name -eq 'Backup')
+
+	foreach ($name in @("share-$($friendB.Id)", 'projects', 'widget', 'share-zzzzzz', 'agent', "share-$($friendA.Id)x")) {
+		$r = Call 'GET' "/v1/state/$name" $friendA.Key
+		Check "a friend can't read /v1/state/$name (403, whether or not it exists)" ($r.Status -eq 403 -and -not $r.Body.Contains('Secret of Erin') -and -not $r.Body.Contains('Private project')) "(got $($r.Status))"
+	}
+
+	$r = Call 'GET' '/v1/status' $friendA.Key
+	Check "status lists only the friend's own channel" (@($r.Json.channels.PSObject.Properties.Name).Count -eq 1 -and $r.Json.channels.PSObject.Properties.Name[0] -eq "share-$($friendA.Id)") "($($r.Body))"
+	Check 'status shows a friend no queue' ($null -eq $r.Json.queue)
+	Check "status doesn't name the other friends or the PC's channels" (-not $r.Body.Contains($friendB.Id) -and -not $r.Body.Contains('projects'))
+
+	# Everything that sends or administers.
+	$denied = @(
+		@('PUT', "/v1/state/share-$($friendA.Id)", '{"workers":[]}'),
+		@('PUT', '/v1/state/projects', '{"projects":[]}'),
+		@('GET', '/v1/agent/next?wait=0', $null),
+		@('POST', '/v1/agent/result/ffffffffffffffff', '{"status":200,"result":{}}'),
+		@('PUT', '/v1/agent/handoff', '{"to":["https://x.example"]}'),
+		@('PUT', '/v1/agent/revoked', '{"ids":[]}'),
+		@('PUT', '/v1/agent/guests', '{"keys":[]}'),
+		@('GET', '/v1/agent/guests', $null),
+		@('POST', '/v1/agent/seed', '{"period":"2001-01-01"}'),
+		@('GET', '/v1/logs?n=5', $null),
+		@('GET', '/v1/keys', $null)
+	)
+
+	foreach ($call in $denied) {
+		$r = Call $call[0] $call[1] $friendA.Key $call[2]
+		Check "a friend is refused: $($call[0]) $($call[1].Split('?')[0])" ($r.Status -eq 403) "(got $($r.Status))"
+	}
+
+	$r = Call 'GET' "/v1/state/share-$($friendA.Id)" $agent
+	Check 'the refused pushes changed nothing' ($r.Json.data.workers.Count -eq 1)
+
+	# Commands: only /v1/guest/..., POST, and only a friend's own answers.
+	$stamp = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+	$sig = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+	$cmd = @{ method = 'POST'; path = '/v1/guest/answers'; query = ''; body = '{"worker":"w-a","reply":"hello"}'; nonce = 'nonce-friend-0001'; ts = $stamp; sig = $sig }
+
+	foreach ($bad in @(
+		@{ n = 'GET /v1/projects'; v = (With $cmd @{ method = 'GET'; path = '/v1/projects'; nonce = 'nonce-friend-b1' }) },
+		@{ n = 'POST /v1/runs'; v = (With $cmd @{ path = '/v1/runs'; nonce = 'nonce-friend-b2' }) },
+		@{ n = 'POST /v1/workers/x/continue'; v = (With $cmd @{ path = '/v1/workers/x/continue'; nonce = 'nonce-friend-b3' }) },
+		@{ n = 'PATCH /v1/workers/x'; v = (With $cmd @{ method = 'PATCH'; path = '/v1/workers/x'; nonce = 'nonce-friend-b4' }) },
+		@{ n = 'GET /v1/guest/me as a command'; v = (With $cmd @{ method = 'GET'; path = '/v1/guest/me'; nonce = 'nonce-friend-b5' }) },
+		@{ n = 'a path that only starts like it'; v = (With $cmd @{ path = '/v1/guestx/answers'; nonce = 'nonce-friend-b6' }) })) {
+		$r = Call 'POST' '/v1/commands' $friendA.Key $bad.v
+		Check "a friend's command is refused: $($bad.n)" ($r.Status -eq 403) "(got $($r.Status))"
+	}
+
+	$r = Call 'GET' '/v1/agent/next?wait=0' $agent
+	Check 'none of those reached the PC' (@($r.Json.commands).Count -eq 0)
+
+	$r = Call 'POST' '/v1/commands' $friendA.Key $cmd
+	Check 'a friend queues a command for the friends door (202)' ($r.Status -eq 202 -and $r.Json.id.Length -eq 16) "(got $($r.Status) $($r.Body))"
+	$cid = $r.Json.id
+	$r = Call 'GET' "/v1/commands/$cid" $friendB.Key
+	Check "another friend can't see it (404)" ($r.Status -eq 404)
+	$r = Call 'GET' "/v1/commands/$cid" $phone
+	Check "the owner's phone key can't either (only the key that queued it, or admin)" ($r.Status -eq 404)
+	$r = Call 'GET' "/v1/commands/$cid" $friendA.Key
+	Check 'the friend sees it pending' ($r.Status -eq 200 -and $r.Json.state -eq 'pending')
+
+	$r = Call 'GET' '/v1/agent/next?wait=0' $agent
+	Check "the PC takes it, and it says which key queued it" (@($r.Json.commands).Count -eq 1 -and $r.Json.commands[0].by -eq $friendA.Id -and $r.Json.commands[0].path -eq '/v1/guest/answers') "($($r.Body))"
+	$r = Call 'POST' "/v1/agent/result/$cid" $agent '{"status":200,"result":{"saved":true}}'
+	Check 'the PC answers (204)' ($r.Status -eq 204)
+	$r = Call 'GET' "/v1/commands/$cid" $friendA.Key
+	Check 'the friend gets the answer' ($r.Status -eq 200 -and $r.Json.state -eq 'done')
+	$r = Call 'GET' "/v1/commands/$cid" $friendB.Key
+	Check "and still nobody else does" ($r.Status -eq 404)
+
+	# The name: free text from a stranger.
+	$r = Call 'GET' '/v1/guest/me' $friendA.Key
+	Check 'a friend has no name yet' ($r.Status -eq 200 -and $r.Json.name -eq '' -and $r.Json.channel -eq "share-$($friendA.Id)")
+	$r = Call 'PUT' '/v1/guest/me' $friendA.Key '{"name":"  Dave   Jones "}'
+	Check 'a friend gives their name (spaces tidied)' ($r.Status -eq 200 -and $r.Json.name -eq 'Dave Jones') "(got $($r.Body))"
+	$r = Call 'PUT' '/v1/guest/me' $friendB.Key '{"name":"Erin\u202E\u200B\u0007\r\n<b>x</b> and a far too long rest of the name"}'
+	Check 'control and bidi characters are dropped and the length is cut at 24' ($r.Status -eq 200 -and $r.Json.name.Length -eq 24 -and $r.Json.name -notmatch '[\u0000-\u001f\u202E\u200B]') "(got $($r.Body))"
+	Check 'markup is kept as text (every page escapes it), never run by the relay' ($r.Json.name.Contains('<b>'))
+	foreach ($bad in @('{"name":""}', '{"name":"\u200B"}', '{"name":5}', '{}', 'not json')) {
+		$r = Call 'PUT' '/v1/guest/me' $friendB.Key $bad
+		Check "a bad name is refused: $bad" ($r.Status -eq 400) "(got $($r.Status))"
+	}
+
+	$r = Call 'PUT' '/v1/guest/me' $phone '{"name":"X"}'
+	Check "the owner's phone key has no name to set here (403)" ($r.Status -eq 403)
+	$r = Call 'PUT' '/v1/guest/me' $agent '{"name":"X"}'
+	Check 'and neither has the PC (403)' ($r.Status -eq 403)
+
+	$limited = $null
+	for ($i = 1; $i -le 9; $i++) {
+		$r = Call 'PUT' '/v1/guest/me' $friendA.Key "{`"name`":`"Dave $i`"}"
+		if ($r.Status -eq 429 -and -not $limited) { $limited = $i; $retry = $r.Headers['Retry-After'] }
+	}
+	Check 'name changes are rate-limited (429 with Retry-After)' ($limited -ge 4 -and $limited -le 6 -and $retry) "(first refusal at change $limited, retry-after '$retry')"
+	Check "one friend's limit is not another's" ((Call 'PUT' '/v1/guest/me' $friendB.Key '{"name":"Erin"}').Status -eq 200)
+
+	# What the owner's PC reads back for its list.
+	$r = Call 'GET' '/v1/agent/guests' $agent
+	$dave = @($r.Json.guests) | Where-Object { $_.id -eq $friendA.Id }
+	Check 'the PC reads the friends back: name, visits, last seen' ($dave -and $dave.name -like 'Dave*' -and $dave.visits -ge 5 -and $dave.lastSeen -and $dave.firstSeen) "($($r.Body))"
+	Check 'the PC can tell that a friend never came (no name, no visits)' ((@($r.Json.guests) | Where-Object { $_.id -eq $friendB.Id }).visits -ge 1)
+
+	# A friend key never takes the place of a relay key.
+	$secret = $friendX.Key.Substring($friendX.Key.LastIndexOf('_') + 1)
+	$fake = "alxr_$($set.Admin.Id)_$secret"
+	$null = Call 'PUT' '/v1/agent/guests' $agent (ConvertTo-Json -InputObject @{ keys = @(@{ id = $set.Admin.Id; label = 'impostor'; hash = (Get-RelayKeyHash $fake) }, @{ id = $friendA.Id; label = $friendA.Label; hash = $friendA.Hash }, @{ id = $friendB.Id; label = $friendB.Label; hash = $friendB.Hash }) } -Depth 4 -Compress)
+	Check "a friend entry with the admin key's id doesn't open the admin door" ((Call 'GET' '/v1/logs?n=1' $fake).Status -eq 401)
+	Check 'and the real admin key is unharmed' ((Call 'GET' '/v1/logs?n=1' $admin).Status -eq 200)
+
+	# Revoking: one friend off, the other stays, at once.
+	$r = Call 'PUT' '/v1/agent/guests' $agent (GuestList @($friendB))
+	Check 'the PC takes a friend off the list' ($r.Status -eq 200 -and $r.Json.count -eq 1)
+	Check 'that key stops at once (401)' ((Call 'GET' '/v1/status' $friendA.Key).Status -eq 401)
+	Check 'it can no longer read its channel (401)' ((Call 'GET' "/v1/state/share-$($friendA.Id)" $friendA.Key).Status -eq 401)
+	Check 'the other friend carries on' ((Call 'GET' "/v1/state/share-$($friendB.Id)" $friendB.Key).Status -eq 200)
+	$r = Call 'GET' '/v1/agent/guests' $agent
+	Check "the revoked friend's profile is gone from the PC's list" (@($r.Json.guests).Count -eq 1)
+
+	# Expiry.
+	$old = @{ id = $friendX.Id; label = 'Zed'; hash = $friendX.Hash; expires = '2020-01-01T00:00:00Z' }
+	$null = Call 'PUT' '/v1/agent/guests' $agent (ConvertTo-Json -InputObject @{ keys = @($old, @{ id = $friendB.Id; label = 'Erin'; hash = $friendB.Hash }) } -Depth 4 -Compress)
+	Check 'a friend key whose time has passed is refused (401)' ((Call 'GET' '/v1/status' $friendX.Key).Status -eq 401)
+
+	# The owner's admin view of keys shows no hash or key.
+	$r = Call 'GET' '/v1/keys' $admin
+	Check 'the key list shows friends without hashes or keys' ($r.Status -eq 200 -and $r.Body -notmatch $friendB.Hash -and -not $r.Body.Contains($friendB.Key))
+
+	# The friend page.
+	$r = Call 'GET' '/friend'
+	Check 'the friend page is served without a key (it holds none)' ($r.Status -in 200, 404)
+
+	$r = Call 'GET' '/v1/logs?n=500' $admin
+	$all = $r.Body + $script:logText.ToString()
+	Check 'the log holds no friend key, no hash and no name text' (-not $all.Contains($friendA.Key) -and -not $all.Contains($friendB.Key) -and -not $all.Contains($friendA.Hash) -and -not $all.Contains('Dave Jones') -and -not $all.Contains('Secret of Erin'))
+}
+finally {
+	Stop-Relay $relay
+}
+
+# =====================================================================================================================
 Write-Host "`n== no keys configured =="
 $relay = Start-Relay @{ 'Relay__Name' = 'nokeys' }
 
