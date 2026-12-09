@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-
 namespace Alexander.ProxyServer;
 
 // What the phone asks the PC to do. The relay only carries it: it can't read the command's signature (it doesn't have the
@@ -10,59 +8,45 @@ namespace Alexander.ProxyServer;
 // Rules: a command is handed to the PC at most once (a PC that dies mid-command leaves it "taken": the phone sees it expire
 // rather than running a worker twice); it expires CommandTtlSeconds after it was queued; the same nonce from the same key
 // returns the first command (a retry over a bad network doesn't run twice); at most MaxPending waiting, MaxPerKey per key.
-public sealed class CommandQueue(RelayOptions options) {
-	public const int MaxPending = 60;
-	public const int MaxPerKey = 20;
-	public const int MaxBodyChars = 64_000;
-	public const int MaxResultChars = 250_000;
-
-	public const string Pending = "pending";
-	public const string Taken = "taken";
-	public const string Done = "done";
-	public const string Expired = "expired";
-
+// This is the one-process version; SharedCommandQueue is the same thing over a shared table (see Storage\).
+public sealed class CommandQueue(RelayOptions options) : ICommandQueue {
 	private readonly object gate = new();
 	private readonly Dictionary<string, Item> items = new(StringComparer.Ordinal);
 	private readonly List<string> order = [];
 	private TaskCompletionSource arrived = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-	public sealed record Command(string Id, string By, string Method, string Path, string Query, string Body, string Nonce, long Ts, string Sig, DateTimeOffset Created, DateTimeOffset Expires);
-
-	public sealed record Status(string Id, string State, int HttpStatus, string? ResultJson, DateTimeOffset Expires);
-
 	private sealed class Item {
 		public required Command Command;
-		public string State = Pending;
+		public string State = CommandLimits.Pending;
 		public int HttpStatus;
 		public string? ResultJson;
 		public TaskCompletionSource Finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
 	}
 
-	// Queues a command. Error text when it can't (the queue is full).
-	public (Command? Command, bool Duplicate, string? Error) Enqueue(string by, string method, string path, string query, string body, string nonce, long ts, string sig, DateTimeOffset now) {
+	public Task<(Command? Command, bool Duplicate, string? Error)> EnqueueAsync(string by, string method, string path, string query, string body, string nonce, long ts, string sig, DateTimeOffset now) {
 		lock (gate) {
 			Sweep(now);
 
 			var same = items.Values.FirstOrDefault(item => item.Command.By == by && item.Command.Nonce == nonce);
 
 			if (same is not null) {
-				return (same.Command, true, null);
+				return Task.FromResult<(Command?, bool, string?)>((same.Command, true, null));
 			}
 
-			var waiting = items.Values.Where(item => item.State == Pending).ToList();
+			var waiting = items.Values.Where(item => item.State == CommandLimits.Pending).ToList();
 
-			if (waiting.Count >= MaxPending || waiting.Count(item => item.Command.By == by) >= MaxPerKey) {
-				return (null, false, "too many commands are waiting for the PC");
+			if (waiting.Count >= CommandLimits.MaxPending || waiting.Count(item => item.Command.By == by) >= CommandLimits.MaxPerKey) {
+				return Task.FromResult<(Command?, bool, string?)>((null, false, "too many commands are waiting for the PC"));
 			}
 
-			var command = new Command(NewId(), by, method, path, query, body, nonce, ts, sig, now, now + TimeSpan.FromSeconds(options.CommandTtlSeconds));
+			var command = new Command(CommandLimits.NewId(), by, method, path, query, body, nonce, ts, sig, now, now + TimeSpan.FromSeconds(options.CommandTtlSeconds));
 			items[command.Id] = new Item { Command = command };
 			order.Add(command.Id);
 
 			var woken = arrived;
 			arrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 			woken.TrySetResult();
-			return (command, false, null);
+			return Task.FromResult<(Command?, bool, string?)>((command, false, null));
 		}
 	}
 
@@ -82,8 +66,8 @@ public sealed class CommandQueue(RelayOptions options) {
 						break;
 					}
 
-					if (items[id].State == Pending) {
-						items[id].State = Taken;
+					if (items[id].State == CommandLimits.Pending) {
+						items[id].State = CommandLimits.Taken;
 						taken.Add(items[id].Command);
 					}
 				}
@@ -115,24 +99,24 @@ public sealed class CommandQueue(RelayOptions options) {
 	}
 
 	// The PC's answer. False if there is no such command (expired, or never handed over).
-	public bool Complete(string id, int httpStatus, string resultJson, DateTimeOffset now) {
+	public Task<bool> CompleteAsync(string id, int httpStatus, string resultJson, DateTimeOffset now) {
 		lock (gate) {
 			Sweep(now);
 
-			if (!items.TryGetValue(id, out var item) || item.State != Taken) {
-				return false;
+			if (!items.TryGetValue(id, out var item) || item.State != CommandLimits.Taken) {
+				return Task.FromResult(false);
 			}
 
-			item.State = Done;
+			item.State = CommandLimits.Done;
 			item.HttpStatus = httpStatus;
-			item.ResultJson = resultJson.Length <= MaxResultChars ? resultJson : "{\"error\":\"the answer was too big for the relay\"}";
+			item.ResultJson = resultJson.Length <= CommandLimits.MaxResultChars ? resultJson : "{\"error\":\"the answer was too big for the relay\"}";
 			item.Finished.TrySetResult();
-			return true;
+			return Task.FromResult(true);
 		}
 	}
 
 	// Where a command stands; waits up to `wait` for it to finish. null = unknown (never queued, or long gone).
-	public async Task<Status?> GetAsync(string id, string by, bool anyKey, TimeSpan wait, CancellationToken token) {
+	public async Task<CommandStatus?> GetAsync(string id, string by, bool anyKey, TimeSpan wait, CancellationToken token) {
 		Task finished;
 
 		lock (gate) {
@@ -142,7 +126,7 @@ public sealed class CommandQueue(RelayOptions options) {
 				return null;
 			}
 
-			if (item.State is Done or Expired || wait <= TimeSpan.Zero) {
+			if (item.State is CommandLimits.Done or CommandLimits.Expired || wait <= TimeSpan.Zero) {
 				return Describe(item);
 			}
 
@@ -162,13 +146,13 @@ public sealed class CommandQueue(RelayOptions options) {
 		}
 	}
 
-	public (int Pending, int Taken) Counts() {
+	public Task<(int Pending, int Taken)> CountsAsync() {
 		lock (gate) {
-			return (items.Values.Count(item => item.State == Pending), items.Values.Count(item => item.State == Taken));
+			return Task.FromResult((items.Values.Count(item => item.State == CommandLimits.Pending), items.Values.Count(item => item.State == CommandLimits.Taken)));
 		}
 	}
 
-	private static Status Describe(Item item) => new(item.Command.Id, item.State, item.HttpStatus, item.ResultJson, item.Command.Expires);
+	private static CommandStatus Describe(Item item) => new(item.Command.Id, item.State, item.HttpStatus, item.ResultJson, item.Command.Expires);
 
 	// Called with the lock held. Waiting and taken commands past their time become expired; anything else is dropped a while after.
 	private void Sweep(DateTimeOffset now) {
@@ -177,12 +161,12 @@ public sealed class CommandQueue(RelayOptions options) {
 		foreach (var id in order) {
 			var item = items[id];
 
-			if (item.State is Pending or Taken && item.Command.Expires <= now) {
-				item.State = Expired;
+			if (item.State is CommandLimits.Pending or CommandLimits.Taken && item.Command.Expires <= now) {
+				item.State = CommandLimits.Expired;
 				item.Finished.TrySetResult();
 			}
 
-			if (item.State is Done or Expired && item.Command.Expires + TimeSpan.FromMinutes(5) <= now) {
+			if (item.State is CommandLimits.Done or CommandLimits.Expired && item.Command.Expires + TimeSpan.FromMinutes(5) <= now) {
 				gone.Add(id);
 			}
 		}
@@ -192,6 +176,4 @@ public sealed class CommandQueue(RelayOptions options) {
 			order.Remove(id);
 		}
 	}
-
-	private static string NewId() => Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant();
 }
