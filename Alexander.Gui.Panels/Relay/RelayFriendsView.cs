@@ -81,10 +81,18 @@ internal sealed class RelayFriendsView {
 			return;
 		}
 
-		list.Children.Add(HeaderRow());
+		try {
+			list.Children.Add(HeaderRow());
 
-		foreach (var friend in friends) {
-			list.Children.Add(Card(agent, friend, now));
+			foreach (var friend in friends) {
+				list.Children.Add(Card(agent, friend, now));
+			}
+		}
+		catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or System.Runtime.InteropServices.COMException) {
+			// Drawing the rows is only a view of friends.json: say so and go on (this runs on the panel's timer).
+			list.Children.Clear();
+			list.Children.Add(new TextBlock { Text = $"The list of users couldn't be drawn ({exception.GetType().Name}). The users themselves are fine; see the agent log.", FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = tone("bad", 0xFF) });
+			agent.Note($"users list: couldn't draw it: {exception.Message}");
 		}
 	}
 
