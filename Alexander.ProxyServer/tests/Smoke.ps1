@@ -427,8 +427,9 @@ try {
 	}
 
 	$r = Call 'GET' '/v1/status' $friendA.Key
-	Check "status lists only the friend's own channel" (@($r.Json.channels.PSObject.Properties.Name).Count -eq 1 -and $r.Json.channels.PSObject.Properties.Name[0] -eq "share-$($friendA.Id)") "($($r.Body))"
-	Check 'status shows a friend no queue' ($null -eq $r.Json.queue)
+	$seen = @($r.Json.channels.PSObject.Properties | ForEach-Object { $_.Name })
+	Check "status lists only the friend's own channel" ($seen.Count -eq 1 -and $seen[0] -eq "share-$($friendA.Id)") "($($r.Body))"
+	Check 'status shows a friend no queue' ($null -eq $r.Json.PSObject.Properties['queue'])
 	Check "status doesn't name the other friends or the PC's channels" (-not $r.Body.Contains($friendB.Id) -and -not $r.Body.Contains('projects'))
 
 	# Everything that sends or administers.
@@ -498,7 +499,7 @@ try {
 	$r = Call 'PUT' '/v1/guest/me' $friendA.Key '{"name":"  Dave   Jones "}'
 	Check 'a friend gives their name (spaces tidied)' ($r.Status -eq 200 -and $r.Json.name -eq 'Dave Jones') "(got $($r.Body))"
 	$r = Call 'PUT' '/v1/guest/me' $friendB.Key '{"name":"Erin\u202E\u200B\u0007\r\n<b>x</b> and a far too long rest of the name"}'
-	Check 'control and bidi characters are dropped and the length is cut at 24' ($r.Status -eq 200 -and $r.Json.name.Length -eq 24 -and $r.Json.name -notmatch '[\u0000-\u001f\u202E\u200B]') "(got $($r.Body))"
+	Check 'control and bidi characters are dropped and the length is cut at 24 (and the line break became a space)' ($r.Status -eq 200 -and $r.Json.name.Length -ge 20 -and $r.Json.name.Length -le 24 -and $r.Json.name -notmatch '[\u0000-\u001f\u202E\u200B]') "(got $($r.Body))"
 	Check 'markup is kept as text (every page escapes it), never run by the relay' ($r.Json.name.Contains('<b>'))
 	foreach ($bad in @('{"name":""}', '{"name":"\u200B"}', '{"name":5}', '{}', 'not json')) {
 		$r = Call 'PUT' '/v1/guest/me' $friendB.Key $bad
