@@ -24,6 +24,12 @@ internal sealed partial class RelayAgent {
 		}
 	}
 
+	// The servers a new friend's link can point at: every one that is switched on (name and address).
+	public List<(string Name, string Url)> FriendTargets() => [.. Snapshot().Where(target => target.Config.Enabled).Select(target => (target.Name, target.Url))];
+
+	// A line in the agent's log, for the panel (what was done to friends: never a key).
+	public void Note(string text) => Log(text);
+
 	// Look at what the friends did now (the panel's refresh): the names they gave, when they came.
 	public void RequestFriendProfiles() => profilesNow = true;
 

@@ -26,6 +26,8 @@ Relay mode puts `Relay.api(...)` under the same `api()` the rest of the app call
 | `app.js` | the app: routes (`#/` projects, `#/p/<id>` a project's workers, `#/w/<id>` a worker, `#/s` security, `#/r` relay servers), the screens, polling (`every()`), the API calls |
 | `relay.js` | relay mode: the pairing code, the signing key (a non-extractable CryptoKey in IndexedDB), the pool of relays and failover, the cached reads, signed commands |
 | `relay-ui.js` | the two relay screens: pairing, and "servers" (status, per-relay meters, pin one) |
+| `share-ui.js` | the owner's drop-down menu (top right, next to the gear): **Share workers...** (tick workers, then choose who sees them), **Friends** (`#/f`: the list of people with a link) |
+| `friend.html`, `friend.js` | the page a friend opens (`/friend#alxg1.<code>`): what was shared with them, their name (in the page's drop-down menu), and, only if the owner allowed it, answering. Its own file: it loads none of the owner's scripts |
 | `style.css` | all styling (dark) |
 | `sw.js` | the service worker: caches the shell so the app opens offline, shows the last state, never caches the API |
 
@@ -40,6 +42,17 @@ Relay mode puts `Relay.api(...)` under the same `api()` the rest of the app call
   If every relay rejects the key, the app goes back to the pairing screen instead of showing an error with no way out.
 - Calls between relays need each relay to list the others in `Relay__Peers` and `Relay__AllowedOrigins` (the deploy scripts' `-Peer`).
 - The **pairing code** `alxp1.<base64url JSON>` carries `{targets: [{name, url, key}], sign}`. It comes from the Relay panel (*Copy pairing code*) or `Tools\Relay.ps1 pair`. Paste it once; clear the clipboard.
+
+## Sharing with friends (`share-ui.js`, `friend.js`)
+
+- **The owner's side**: the menu button (three dots) next to the gear. *Share workers...* turns the workers lists into tick lists (the bar at the bottom counts them; they stay ticked while you move between
+  projects); *Share...* shows who has a link (name, label, last used, "may answer") and either shares or stops sharing the ticked workers with the ones you choose (`POST /v1/shares`, a signed command). *Friends*
+  lists them. Links are made, switched to "may answer" and revoked in the Relay panel on the PC, not here (a token made over the relay would pass through the relay).
+- **A friend's side** (`friend.html` + `friend.js`, served by the relay at `/friend`): the link's code is in the `#fragment`, taken out of the address bar at once and kept in this browser (token in local
+  storage, signing secret as a non-extractable key in IndexedDB). The page reads one channel (`GET /v1/state/share-<id>`, long poll), shows each shared worker (name, state, TL;DR if one exists, the end of its last
+  output, its questions) and a menu with a **name field** (`PUT /v1/guest/me`: a label for the owner, not a password). If the owner allowed it, each worker with open questions gets answer boxes and
+  *Send* / *Send & carry on*: signed `POST /v1/guest/answers` and `/v1/guest/continue`, carried by the relay like the owner's commands. It fails over between the relays in the link like the owner's app.
+- Everything from the PC or from a person is drawn with `textContent`, nothing is inline (the CSP), and the friend page never loads `app.js` / `relay.js`.
 
 ## The home-screen widget
 

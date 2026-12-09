@@ -82,6 +82,7 @@ the PC by `deploy\Common.ps1`. Each key has scopes and an optional expiry:
 | `read` | the phone: read state and command answers (a key with **only** `read` is the home-screen widget's: it can look, never send, and is not counted as "a phone looking") |
 | `command` | the phone: queue a (signed) command |
 | `admin` | the PC only: `/v1/logs`, `/v1/keys` |
+| `guest` | **a friend** (another person the owner shared workers with; see *Friends* below): read their own channel `share-<id>`, `/v1/status` without the queue, `GET/PUT /v1/guest/me`, queue only `POST /v1/guest/...` and read only their own commands' answers. Never in `Relay__KeysJson`: the PC registers these keys (hashes only) with `PUT /v1/agent/guests` |
 
 Each target gets four keys (agent, admin, phone, widget: `read` only; a server made before the widget has three until `Deploy-Aws.ps1 -Update` adds the fourth). The keys live in `%AppData%\Alexander\Gui\relay\targets.json`, protected with Windows DPAPI for
 your user. A key that is revoked (panel, or `Tools\Relay.ps1 revoke KEYID`) stops working on **every** relay the next time the agent connects.
@@ -103,6 +104,10 @@ A wrong key gets `401` and nothing else; too many wrong keys from an address are
 | `POST /v1/agent/result/{id}` | agent | the PC answers one |
 | `PUT /v1/agent/handoff`, `PUT /v1/agent/revoked`, `POST /v1/agent/seed` | agent | a note for the next relay, the revoked key ids, restoring usage counts |
 | `GET /v1/logs`, `GET /v1/keys` | admin | the request log; the key list (ids, labels, scopes, expiry: never hashes) |
+| `GET /friend` | none | the page a friend opens (`friend.html` from the web root; the link's code is in the `#fragment`, which never reaches the server) |
+| `GET /v1/guest/me`, `PUT /v1/guest/me` | guest | who the friend is; set their name (control / format characters out, 24 characters, 5 changes an hour: 429 + `Retry-After`) |
+| `PUT /v1/agent/guests` | agent | the PC's list of friend keys (id, label, hash, expiry; replaces the list; hashes only) |
+| `GET /v1/agent/guests` | agent | what the relay knows about each friend: name, first seen, last seen, visits |
 
 ## Commands are signed end to end
 
@@ -110,6 +115,24 @@ The phone signs each command (HMAC-SHA256 over `v1 / timestamp / nonce / method 
 that came to it in the pairing code. The relay passes it on without being able to make one. The PC (`RelayCommandGuard`) checks the signature,
 that the clock is within 5 minutes, that the nonce was not used before, that the route is on its allow-list, and rate limits. A relay that is
 taken over can read state and drop commands; it cannot run one. The phone keeps the secret as a non-extractable key in the browser.
+
+## Friends (a token for another person)
+
+The owner can give someone a link that opens a page of their own (`/friend#alxg1.<code>`) showing only the workers shared with them. It is a fifth kind of key, scope `guest`, and it is
+built so that a friend's token can never be the owner's: the relay refuses (403) everything that isn't explicitly theirs.
+
+- **Registered by the PC**, not by the deploy: the Relay panel makes the token (`alxr_<id>_<secret>`, the id is the label the owner sees), keeps only its hash, and the agent sends the hashes to every enabled relay
+  with `PUT /v1/agent/guests` (and again after a relay restart; a friend's id also goes on the revoked list). The relay stores the list (shared store: row `g`/`keys`, profiles `p:<id>`) and every instance picks it up.
+  Revoking a friend removes the key everywhere at once, and the PC overwrites their channel with `{"v":1,"revoked":true}`.
+- **What a friend's token can do**: read channel `share-<own id>` (the PC builds it per friend: only the workers shared with them, as the page needs them); `GET /v1/status` (their own channel only, no queue
+  counts); `GET`/`PUT /v1/guest/me` (their name: a label for the owner's list, never authorization); `POST /v1/commands` only for `POST /v1/guest/...` (answers and "carry on", **signed with a secret of that
+  friend**, which the relay never has) and `GET /v1/commands/{id}` only for their own commands. Everything else (the other channels, the command queue, the PC's work queue, logs, key list, other
+  friends' channels, `PUT` anything) is 403, and `Smoke.ps1` checks each of them.
+- **What the PC then does** is not the relay's business: `RelayCommandGuard` in friend mode accepts only those two routes, with stricter limits (30 answers and 6 runs an hour, 8000 characters) and the friend's own secret;
+  `PhoneFriends` accepts only workers shared with that friend (by an id made just for them), only when the owner switched "may answer" on for them, never a worker that may change files outside its folders.
+  See `ARCHITECTURE.md` section 7.6.
+- **A relay deployed before friends existed** answers 404 to `PUT /v1/agent/guests`: the agent notes "doesn't know friends yet" and carries on (the Relay panel says to deploy it again). Friends need
+  `Deploy-Aws.ps1 -Go -Update` (or the other deploy) with this code.
 
 ## Limits, and moving to another relay
 
