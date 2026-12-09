@@ -19,6 +19,11 @@ namespace Alexander.Gui.Panels.Relay;
 // Refreshes itself every 2 seconds, but only redraws when something changed; the ⟳ checks every server now.
 [Panel("relay", "Relay", Xaml = "Relay/RelayPanel.xaml", Icon = 0xE753, Group = PanelGroup.System)]
 public sealed class RelayPanel : PanelLogic {
+	private Border banner = null!;
+	private TextBlock bannerTitle = null!;
+	private TextBlock bannerDetail = null!;
+	private string lastBanner = "";
+	private bool? lastPowerOn;
 	private TextBlock summary = null!;
 	private Button power = null!;
 	private StackPanel sections = null!;
@@ -27,6 +32,9 @@ public sealed class RelayPanel : PanelLogic {
 	private string lastLog = "";
 
 	protected override void OnAttached() {
+		banner = Part<Border>("StatusBanner");
+		bannerTitle = Part<TextBlock>("StatusTitle");
+		bannerDetail = Part<TextBlock>("StatusDetail");
 		summary = Part<TextBlock>("Summary");
 		power = Part<Button>("Power");
 		sections = Part<StackPanel>("Sections");
@@ -71,7 +79,8 @@ public sealed class RelayPanel : PanelLogic {
 		var agent = RelayAgent.Current;
 
 		if (agent is null) {
-			summary.Text = "The relay agent isn't running yet (the panels are loading).";
+			ShowBanner("off", "Starting...", "The relay agent isn't running yet (the panels are loading).");
+			summary.Text = "";
 			power.IsEnabled = false;
 
 			if (force || lastKey != "none") {
@@ -86,11 +95,18 @@ public sealed class RelayPanel : PanelLogic {
 		power.IsEnabled = true;
 		power.Content = status.Enabled ? "Turn off" : "Turn on";
 
+		// Green while pressing it would turn the relay on, red while it would turn it off.
+		if (lastPowerOn != !status.Enabled) {
+			lastPowerOn = !status.Enabled;
+			ColourPower(power, willTurnOn: !status.Enabled);
+		}
+
+		var (tone, title, detail) = Headline(status);
+		ShowBanner(tone, title, detail);
+
 		summary.Text = !status.Enabled
-			? $"Off. {status.Targets.Count} server{(status.Targets.Count == 1 ? "" : "s")} set up. Nothing is sent anywhere while it is off."
-			: status.Active is { } active
-				? $"On, working through {active}{(status.Pinned ? " (chosen by you)" : "")}. {status.CommandsDone} command{(status.CommandsDone == 1 ? "" : "s")} done, {status.CommandsRefused} refused{(status.LastPush is { } push ? $"; state last sent {Local(push)}" : "")}."
-				: $"On, but not connected: {status.Problem ?? "looking for a server"}.";
+			? $"{status.Targets.Count} server{(status.Targets.Count == 1 ? "" : "s")} set up. Nothing is sent anywhere while it is off."
+			: $"{status.CommandsDone} command{(status.CommandsDone == 1 ? "" : "s")} done, {status.CommandsRefused} refused{(status.LastPush is { } push ? $"; state last sent {Local(push)}" : "")}.";
 
 		if (status.Enabled && !status.HasSign) {
 			summary.Text += " No signing secret yet: it is made as soon as there is a server.";
@@ -138,7 +154,7 @@ public sealed class RelayPanel : PanelLogic {
 
 		var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
 		head.Children.Add(new TextBlock { Text = target.Name, FontWeight = FontWeights.SemiBold });
-		head.Children.Add(new TextBlock { Text = StateText(target.State), FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
+		head.Children.Add(new TextBlock { Text = StateText(target.State), FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = ToneBrush(StateTone(target.State)), VerticalAlignment = VerticalAlignment.Center });
 		panel.Children.Add(head);
 		panel.Children.Add(new TextBlock { Text = $"{target.Kind} · {target.Host}", FontSize = 11, Opacity = 0.6 });
 
@@ -161,10 +177,13 @@ public sealed class RelayPanel : PanelLogic {
 			})));
 		}
 
-		buttons.Children.Add(MakeButton(target.Enabled ? "Turn off" : "Turn on", () => Safely(() => {
+		var toggle = MakeButton(target.Enabled ? "Turn off" : "Turn on", () => Safely(() => {
 			agent.SetTargetEnabled(target.Name, !target.Enabled);
 			Show(force: true);
-		})));
+		}));
+
+		ColourPower(toggle, willTurnOn: !target.Enabled);
+		buttons.Children.Add(toggle);
 		buttons.Children.Add(MakeButton("Server log", async () => await ServerLogAsync(agent, target.Name)));
 		buttons.Children.Add(MakeButton("Remove", async () => {
 			if (await ConfirmAsync($"Remove {target.Name}?", "The PC forgets this server and its keys. The server itself keeps running; delete it at the cloud provider (the Deploy script's -Remove does that).", "Remove")) {
@@ -215,6 +234,121 @@ public sealed class RelayPanel : PanelLogic {
 		if (target.Level is "near" or "over" && target.Worst is { Length: > 0 } worst) {
 			yield return $"{(target.Level == "over" ? "At" : "Near")} its limit for {MeterName(worst).ToLowerInvariant()}{(target.ResetAt is { } reset ? $"; counts start over {Local(reset)}" : "")}.";
 		}
+	}
+
+	// --- the status header and the colours ---------------------------------------------------------------------------
+	// Tones: good (green) | warn (amber) | bad (red) | off (grey).
+
+	// How things stand, in one word, and the server in use: what the header at the top shows.
+	private static (string Tone, string Title, string Detail) Headline(RelayStatus status) {
+		if (status.Targets.Count == 0) {
+			return ("off", "No server set up", "Run one of the Deploy-*.ps1 scripts to set one up.");
+		}
+
+		if (!status.Enabled) {
+			return ("off", "Relay off", "Nothing is sent anywhere. Turn it on to let the phone reach this PC.");
+		}
+
+		var current = status.Active is { } name ? status.Targets.FirstOrDefault(target => target.Name == name) : null;
+
+		if (current is null) {
+			var broken = status.Targets.Where(target => target.Enabled && target.State is "down" or "rejected" or "over").ToList();
+			var why = status.Problem ?? (broken.Count > 0 ? string.Join("; ", broken.Select(target => $"{target.Name}: {StateText(target.State)[2..]}")) : "looking for a server");
+			return (broken.Count > 0 ? "bad" : "warn", broken.Count > 0 ? "Not connected" : "Connecting...", $"{why}.");
+		}
+
+		var parts = new List<string> { $"Working through {current.Name} ({current.Kind}){(status.Pinned ? ", chosen by you" : "")}" };
+
+		if (current.LatencyMs is { } latency) {
+			parts.Add($"answers in {latency} ms");
+		}
+
+		if (current.LastOk is { } ok) {
+			parts.Add($"last good {Local(ok)}");
+		}
+
+		if (current.Level is "near" or "over" && current.Worst is { Length: > 0 } worst) {
+			parts.Add($"{(current.Level == "over" ? "at" : "near")} its limit for {MeterName(worst).ToLowerInvariant()}");
+		}
+
+		if (current.Error is { Length: > 0 } error) {
+			parts.Add($"last call failed: {error}");
+		}
+
+		var tone = current.Level == "over" ? "bad" : current.Level == "near" || current.Error is { Length: > 0 } ? "warn" : "good";
+
+		var title = current.Level == "over" ? "Connected - at a limit"
+			: current.Level == "near" ? "Connected - near a limit"
+			: current.Error is { Length: > 0 } ? "Connected - last call failed"
+			: "Connected";
+
+		return (tone, title, string.Join(" · ", parts) + ".");
+	}
+
+	// Redrawn only when it changes (the panel looks again every 2 seconds).
+	private void ShowBanner(string tone, string title, string detail) {
+		var key = $"{tone}|{title}|{detail}";
+
+		if (key == lastBanner) {
+			return;
+		}
+
+		lastBanner = key;
+		banner.Background = ToneBrush(tone, 0x2E);
+		banner.BorderBrush = ToneBrush(tone);
+		bannerTitle.Text = $"● {title}";
+		bannerTitle.Foreground = ToneBrush(tone);
+		bannerDetail.Text = detail;
+	}
+
+	private static string StateTone(string state) => state switch {
+		"active" => "good",
+		"near" => "warn",
+		"over" or "down" or "rejected" => "bad",
+		_ => "off"
+	};
+
+	private Windows.UI.Color ToneColor(string tone) => tone switch {
+		"good" => ColorOf(Host.Theme.Success, 0x3F, 0xB9, 0x50),
+		"bad" => ColorOf(Host.Theme.Danger, 0xF8, 0x51, 0x49),
+		"warn" => Windows.UI.Color.FromArgb(0xFF, 0xE5, 0xA5, 0x3B),
+		_ => Windows.UI.Color.FromArgb(0xFF, 0x8A, 0x8A, 0x8A)
+	};
+
+	private static Windows.UI.Color ColorOf(Brush brush, byte red, byte green, byte blue) =>
+		brush is SolidColorBrush solid ? solid.Color : Windows.UI.Color.FromArgb(0xFF, red, green, blue);
+
+	private SolidColorBrush ToneBrush(string tone, byte alpha = 0xFF) {
+		var color = ToneColor(tone);
+		return new SolidColorBrush(Windows.UI.Color.FromArgb(alpha, color.R, color.G, color.B));
+	}
+
+	// The run / stop button: "Turn on" green, "Turn off" red, with a lighter and a darker shade for the pointer over it and pressed.
+	// Set as the button template's own colour resources too, because the template swaps in its theme colours for those two states
+	// and would turn a plain Background grey the moment the pointer moves onto it.
+	private static readonly SolidColorBrush OnNormal = Solid(0x2E, 0xA0, 0x43), OnHover = Solid(0x3F, 0xB9, 0x50), OnPressed = Solid(0x23, 0x86, 0x36);
+	private static readonly SolidColorBrush OffNormal = Solid(0xDA, 0x36, 0x33), OffHover = Solid(0xF8, 0x51, 0x49), OffPressed = Solid(0xB6, 0x23, 0x24);
+	private static readonly SolidColorBrush White = Solid(0xFF, 0xFF, 0xFF);
+
+	private static SolidColorBrush Solid(byte red, byte green, byte blue) => new(Windows.UI.Color.FromArgb(0xFF, red, green, blue));
+
+	private static void ColourPower(Button button, bool willTurnOn) {
+		var (normal, hover, pressed) = willTurnOn ? (OnNormal, OnHover, OnPressed) : (OffNormal, OffHover, OffPressed);
+
+		button.Background = normal;
+		button.BorderBrush = normal;
+		button.Foreground = White;
+
+		var resources = button.Resources;
+		resources["ButtonBackground"] = normal;
+		resources["ButtonBackgroundPointerOver"] = hover;
+		resources["ButtonBackgroundPressed"] = pressed;
+		resources["ButtonBorderBrush"] = normal;
+		resources["ButtonBorderBrushPointerOver"] = hover;
+		resources["ButtonBorderBrushPressed"] = pressed;
+		resources["ButtonForeground"] = White;
+		resources["ButtonForegroundPointerOver"] = White;
+		resources["ButtonForegroundPressed"] = White;
 	}
 
 	private static string StateText(string state) => state switch {

@@ -1,6 +1,7 @@
 <!--
   Relay - visuals. Saved changes show at once in the running GUI.
-  The logic (RelayPanel.cs) finds parts by x:Name: Summary (one line of how things stand), Power, CheckNow, CopyCode,
+  The logic (RelayPanel.cs) finds parts by x:Name: StatusBanner / StatusTitle / StatusDetail (the coloured status header),
+  Summary (one line of counts), Power (green "Turn on", red "Turn off": coloured by the logic), CheckNow, CopyCode,
   CopyWidget and NewSecret (the buttons), and Sections (a card for each server, filled in by the logic). The agent's own log is in the
   panel's output pane (the list button in the tab bar).
 -->
@@ -9,7 +10,13 @@
               VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
   <StackPanel Padding="10,8" Spacing="10">
     <StackPanel Spacing="4">
-      <TextBlock Text="Relay" FontWeight="SemiBold" />
+      <!-- The status header: its colour (green / amber / red / grey), a word for how things stand and the server in use are set by the logic. -->
+      <Border x:Name="StatusBanner" CornerRadius="4" Padding="10,7" BorderThickness="4,0,0,0">
+        <StackPanel Spacing="1">
+          <TextBlock x:Name="StatusTitle" FontSize="16" FontWeight="SemiBold" Text="Relay" />
+          <TextBlock x:Name="StatusDetail" FontSize="12" Opacity="0.85" TextWrapping="Wrap" />
+        </StackPanel>
+      </Border>
       <TextBlock x:Name="Summary" FontSize="12" TextWrapping="Wrap" />
       <TextBlock FontSize="11" Opacity="0.6" TextWrapping="Wrap"
                  Text="The PC dials out to a cloud server (a relay) and puts what the phone app shows there; the phone reads it and sends commands the PC fetches. Nothing connects in to this PC." />
