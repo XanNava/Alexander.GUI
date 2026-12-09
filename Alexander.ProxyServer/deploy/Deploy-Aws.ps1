@@ -287,7 +287,7 @@ try {
 
 			aws lambda wait function-updated --function-name $Name --region $Region
 
-			$url = (aws lambda get-function-url-config --function-name $Name --region $Region --query FunctionUrl --output text | Select-Object -First 1)
+			$url = @(aws lambda get-function-url-config --function-name $Name --region $Region --query FunctionUrl --output text)[0]   # not piped to Select-Object -First 1: that cut the pipe and left exit code 255 on a successful run
 
 			if (-not $url -or $url -notmatch '^https://') {
 				throw "Couldn't read the function URL. Run: aws lambda get-function-url-config --function-name $Name --region $Region"
@@ -379,7 +379,7 @@ try {
 	Invoke-Step 'also allow the function to run for calls through that address (AWS now requires both permissions)' { aws lambda add-permission --function-name $Name --region $Region --statement-id public-url-invoke --action lambda:InvokeFunction --principal '*' --invoked-via-function-url --output off } "aws lambda add-permission --function-name $Name --region $Region --statement-id public-url-invoke --action lambda:InvokeFunction --principal * --invoked-via-function-url" -Go:$Go
 
 	if ($Go) {
-		$url = (aws lambda get-function-url-config --function-name $Name --region $Region --query FunctionUrl --output text | Select-Object -First 1)
+		$url = @(aws lambda get-function-url-config --function-name $Name --region $Region --query FunctionUrl --output text)[0]   # not piped to Select-Object -First 1: that cut the pipe and left exit code 255 on a successful run
 
 		if (-not $url -or $url -notmatch '^https://') {
 			throw "Couldn't read the function URL. Run: aws lambda get-function-url-config --function-name $Name --region $Region"
