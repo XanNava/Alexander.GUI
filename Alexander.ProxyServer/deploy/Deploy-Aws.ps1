@@ -228,7 +228,7 @@ try {
 
 	# --- update: the function is there; new code, the table, new settings ---------------------------------------------------------
 	if ($Update) {
-		Write-Host '  The keys, the limits and the peers stay as they are (they are in the function''s settings); only the code and the store change.' -ForegroundColor DarkGray
+		Write-Host '  The keys, the limits and the peers stay as they are (they are in the function''s settings); the code and the store change, and one read-only key is added for the home-screen widget.' -ForegroundColor DarkGray
 		Write-Host ''
 		Write-Host '  Steps:'
 		Invoke-Step 'publish the relay as a Lambda package' $publish $publishShown -Go:$Go

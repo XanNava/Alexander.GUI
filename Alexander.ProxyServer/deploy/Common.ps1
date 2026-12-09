@@ -95,7 +95,10 @@ function Add-RelayWidgetKey([string]$ExistingKeys, [string]$Target, [switch]$Rot
 	}
 
 	$label = "$Target widget"
-	$records = @(ConvertFrom-Json $text)
+
+	# Windows PowerShell 5.1 hands a JSON array over as ONE object: piping it is what makes it a list of records (a one-key list included).
+	$parsed = ConvertFrom-Json $text
+	$records = @($parsed | ForEach-Object { $_ })
 
 	if (@($records | Where-Object { $_.label -eq $label }).Count -gt 0 -and -not $Rotate) {
 		return $null
@@ -107,7 +110,7 @@ function Add-RelayWidgetKey([string]$ExistingKeys, [string]$Target, [switch]$Rot
 	$list = @(foreach ($record in ($records | Where-Object { $_.label -ne $label })) {
 		$copy = [ordered]@{ id = [string]$record.id; label = [string]$record.label; scopes = @($record.scopes | ForEach-Object { [string]$_ }); hash = [string]$record.hash }
 
-		if ($record.expires) {
+		if ($record.PSObject.Properties['expires'] -and $record.expires) {
 			$copy.expires = [string]$record.expires
 		}
 

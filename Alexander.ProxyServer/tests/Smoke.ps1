@@ -320,6 +320,70 @@ finally {
 }
 
 # =====================================================================================================================
+Write-Host "`n== the widget key: it can look, never send, and is not 'a phone looking' =="
+$widget = $set.Widget.Key
+$relay = Start-Relay @{
+	'Relay__KeysJson' = $set.KeysJson; 'Relay__Name' = 'widgets'; 'Relay__MaxWaitSeconds' = '0'; 'Relay__IdlePollSeconds' = '30'
+	'Relay__Limits__RequestsPerPeriod' = '100000'
+}
+
+try {
+	Check 'the key set has a read-only widget key' ($set.Widget.Scopes.Count -eq 1 -and $set.Widget.Scopes[0] -eq 'read')
+
+	$r = Call 'GET' '/v1/status' $widget
+	Check 'widget key: status 200' ($r.Status -eq 200 -and $r.Json.name -eq 'widgets')
+	Check 'status says the PC is not there yet' ($r.Json.agent.online -eq $false)
+
+	$r = Call 'GET' '/v1/state/widget' $widget
+	Check 'widget channel before the PC pushed it: 404' ($r.Status -eq 404)
+
+	$r = Call 'PUT' '/v1/state/widget' $agent '{"projects":2,"workers":5,"running":1,"waiting":2,"failed":0,"runningNames":["Backup"],"waitingNames":["A","B"]}'
+	Check 'the agent pushes the widget channel' ($r.Status -eq 200)
+	$r = Call 'GET' '/v1/state/widget' $widget
+	Check 'widget key reads it' ($r.Status -eq 200 -and $r.Json.data.running -eq 1 -and $r.Json.data.waitingNames.Count -eq 2 -and $r.Json.version -ge 1)
+
+	# What it can't do: everything that sends or administers.
+	$denied = @(
+		@('PUT', '/v1/state/widget', '{"running":99}'),
+		@('POST', '/v1/commands', '{"method":"GET","path":"/v1/projects","nonce":"n1","ts":1,"sig":"x"}'),
+		@('GET', '/v1/agent/next?wait=0', $null),
+		@('POST', '/v1/agent/result/ffffffffffffffff', '{"status":200,"result":{}}'),
+		@('PUT', '/v1/agent/handoff', '{"to":["https://x.example"]}'),
+		@('PUT', '/v1/agent/revoked', '{"ids":[]}'),
+		@('POST', '/v1/agent/seed', '{"period":"2001-01-01"}'),
+		@('GET', '/v1/logs?n=5', $null),
+		@('GET', '/v1/keys', $null)
+	)
+
+	foreach ($call in $denied) {
+		$r = Call $call[0] $call[1] $widget $call[2]
+		Check "widget key refused: $($call[0]) $($call[1].Split('?')[0])" ($r.Status -eq 403) "(got $($r.Status))"
+	}
+
+	$r = Call 'GET' '/v1/state/widget' $agent
+	Check 'a refused push changed nothing' ($r.Json.data.running -eq 1)
+
+	# Not 'a phone looking': the relay keeps telling the PC to check only now and then.
+	$r = Call 'GET' '/v1/status' $admin
+	Check 'reads with the widget key do not make the PC wait for commands (poll hint = idle poll)' ($r.Json.pollHintMs -eq 30000) "(pollHintMs $($r.Json.pollHintMs))"
+	$null = Call 'GET' '/v1/state/widget' $phone
+	$r = Call 'GET' '/v1/status' $admin
+	Check 'while a phone key reading does (poll hint 0)' ($r.Json.pollHintMs -eq 0) "(pollHintMs $($r.Json.pollHintMs))"
+
+	# Revoking it: the widget stops, the phone stays.
+	$r = Call 'PUT' '/v1/agent/revoked' $agent (ConvertTo-Json @{ ids = @($set.Widget.Id) } -Compress)
+	Check 'the PC revokes the widget key' ($r.Status -eq 200)
+	Check 'the revoked widget key is refused (401)' ((Call 'GET' '/v1/status' $widget).Status -eq 401)
+	Check 'the phone key still works' ((Call 'GET' '/v1/status' $phone).Status -eq 200)
+
+	$r = Call 'GET' '/v1/logs?n=500' $admin
+	Check 'the log holds no widget key text' (-not $r.Body.Contains($widget) -and -not $script:logText.ToString().Contains($widget))
+}
+finally {
+	Stop-Relay $relay
+}
+
+# =====================================================================================================================
 Write-Host "`n== no keys configured =="
 $relay = Start-Relay @{ 'Relay__Name' = 'nokeys' }
 
