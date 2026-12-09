@@ -16,6 +16,19 @@ public sealed class RelayOptions {
 	// A folder that survives restarts (a mounted volume), if the host has one: usage.json and logs\. Empty = nothing is written.
 	public string DataDir { get; set; } = "";
 
+	// Where the state, the command queue, who was seen and the usage counts live.
+	//   "memory"    this process's memory: right for a host that runs exactly one instance (IBM Code Engine, Azure, a container).
+	//   "dynamodb"  a DynamoDB table that every instance shares: what AWS Lambda needs, because it starts a second instance
+	//               whenever two requests overlap. The build must have the DynamoDB package (deploy\Deploy-Aws.ps1 does that),
+	//               and the function's role must be allowed to use the table.
+	public string Store { get; set; } = "memory";
+
+	// The DynamoDB table (Store = dynamodb), its region (empty = the host's own, AWS_REGION), and an address for a local
+	// DynamoDB instead of AWS (empty = AWS).
+	public string Table { get; set; } = "alexander-relay";
+	public string Region { get; set; } = "";
+	public string DynamoEndpoint { get; set; } = "";
+
 	// Origins (https://host) whose pages may call this API - the other targets that serve the phone app. Comma separated.
 	public string AllowedOrigins { get; set; } = "";
 

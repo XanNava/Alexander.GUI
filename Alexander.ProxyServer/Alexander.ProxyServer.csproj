@@ -17,10 +17,17 @@
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <!-- The AWS Lambda build (deploy\Deploy-Aws.ps1) adds -p:CloudHost=lambda: one extra package, only then. -->
     <DefineConstants Condition="'$(CloudHost)' == 'lambda'">$(DefineConstants);LAMBDA_HOST</DefineConstants>
+    <!-- The AWS Lambda build also carries the DynamoDB store (Relay__Store=dynamodb); -p:WithDynamo=true adds it to any other build. -->
+    <WithDynamo Condition="'$(CloudHost)' == 'lambda'">true</WithDynamo>
+    <DefineConstants Condition="'$(WithDynamo)' == 'true'">$(DefineConstants);DYNAMO_STORE</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup Condition="'$(CloudHost)' == 'lambda'">
     <PackageReference Include="Amazon.Lambda.AspNetCoreServer.Hosting" Version="1.*" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(WithDynamo)' == 'true'">
+    <PackageReference Include="AWSSDK.DynamoDBv2" Version="4.*" />
   </ItemGroup>
 
   <!--
