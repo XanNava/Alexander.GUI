@@ -6,14 +6,16 @@ on the PC**: the PC only ever dials out.
 
 ```
  PC (Alexander, "agent")                  relay (this project, in the cloud)                 phone (Alexander.UI.Mobile)
-   PUT  /v1/state/{channel}  --------->   keeps the latest state in memory   <---------   GET  /v1/state/{channel}
+   PUT  /v1/state/{channel}  --------->   keeps the latest state            <---------   GET  /v1/state/{channel}
    GET  /v1/agent/next  (waits) <-----    queue of commands                  <---------   POST /v1/commands  (signed)
    POST /v1/agent/result/{id}  -------->  the command's answer              --------->   GET  /v1/commands/{id}
 ```
 
-- It holds **no truth of its own**: state and the command queue are in memory. After a restart (or when a host recycles it) the PC
-  pushes again by itself and gives back the usage it last read.
-- No NuGet packages (the ASP.NET Core framework only; `-p:CloudHost=lambda` adds one for AWS).
+- It holds **no truth of its own**: the PC is the source. The state and the command queue live in **memory** (one instance: IBM, Azure, a
+  container) or, with `Relay__Store=dynamodb`, in a **DynamoDB table every instance shares** (AWS Lambda, which starts a second instance whenever two requests
+  overlap). After a restart that lost the memory the PC pushes again by itself and gives back the usage it last read. See "Where the state lives".
+- No NuGet packages in the default build (the ASP.NET Core framework only). `-p:CloudHost=lambda` adds the two AWS packages (Lambda hosting, DynamoDB);
+  `-p:WithDynamo=true` adds the DynamoDB one to any other build.
 - It also serves the phone app (`Alexander.UI.Mobile\web`) at `/`, so any relay can install it, and the phone keeps working when one of them
   is over its limit.
 - It is **not** a security boundary for your data: the state passes through it in plaintext (HTTPS between you and the host, but the host can
@@ -27,16 +29,47 @@ on the PC**: the PC only ever dials out.
 | `Program.cs`, `Http.cs`, `RelayOptions.cs` | the service: gate (headers, limits, meter, log), the routes, options |
 | `Security\ApiKeys.cs`, `Security\Throttle.cs` | access keys (hashes only), per-key and per-address rate limits |
 | `Metering\UsageMeter.cs` | counts requests, bytes out, CPU seconds, awake seconds; says ok / near / over |
-| `Relay\` | the state channels, the command queue, who is looking (phone / PC presence) |
+| `Relay\` | the in-memory state channels, command queue and presence (who is looking, where the PC went, revoked keys) |
+| `Storage\` | the interfaces the rest of the program uses (`Contracts.cs`), the **shared** versions of the three over a table (`Shared*.cs`), the table abstraction (`IRelayTable.cs`) and its DynamoDB adapter (`DynamoTable.cs`), the factory (`RelayStores.cs`) |
 | `Logging\RequestLog.cs` | the request log (no bodies, no keys, no query strings, masked addresses) |
 | `deploy\` | `Deploy-Ibm.ps1`, `Deploy-Azure.ps1`, `Deploy-Aws.ps1` and `Common.ps1` (keys, limits, inbox) |
-| `docs\IBM-Setup.md` | the account-to-running walkthrough for IBM |
-| `tests\` | `Smoke.ps1` (the relay alone), `harness\` (the PC agent against two real relays), `serve\` (a rig for testing the phone app in a browser), `agent-staging\` (a durable copy of the agent, see below) |
+| `docs\IBM-Setup.md`, `docs\AWS-Setup.md` | the account-to-running walkthroughs |
+| `tests\` | `Smoke.ps1` (the relay alone), `store\` (the stores: in memory, over a fake table with several instances, and over a real DynamoDB test table), `harness\` (the PC agent against two real relays), `serve\` (a rig for testing the phone app in a browser), `agent-staging\` (a durable copy of the agent, see below) |
 | `Dockerfile` | the container (IBM and Azure build it from the folder `Deploy-*.ps1` assembles) |
 
 The PC side is not here: it is the **Relay** panel and agent in `Alexander.Gui.Panels\Relay\` (hot, reloads on save), started by
 `Phone\PhoneApi.cs`. `tests\agent-staging\Relay\` is a durable copy of those files that `tests\harness` compiles (the panels project is hot and must
 not be built by hand): when you change the panel's files, copy them over it so the harness tests what is installed.
+
+## Where the state lives
+
+Everything the relay remembers goes through three interfaces (`Storage\Contracts.cs`): `IStateChannels`, `ICommandQueue`, `IRelayState`. The routes, the PC's agent,
+the Relay panel and the phone app only ever see the HTTP API, so none of them can tell which one is behind it, and none has any cloud-specific code. `Relay__Store` picks:
+
+| `Store` | What | For |
+|---|---|---|
+| `memory` (default) | this process's memory | a host that runs exactly one instance: IBM Code Engine, Azure Container Apps, a container |
+| `dynamodb` | one DynamoDB table (`Relay__Table`) that every instance shares | **AWS Lambda**: a second instance starts whenever two requests overlap, and each one's own memory lost the phone's commands and the PC's answers to the other |
+
+The table has a string key `pk` and `sk` and a time-to-live on `ttl`; provisioned at 10 read / 15 write units, inside DynamoDB's always-free 25 + 25. Rows (small on purpose: capacity is
+charged by row size):
+
+| `pk` / `sk` | What |
+|---|---|
+| `s/<channel>`, `d/<channel>` | a state channel: its version, hash and size (small, so "what changed?" is cheap) / the same version and the JSON |
+| `c/<id>` | a command: its fields, its state (`pending`, `taken`, `done`) and the answer |
+| `q/<ms>-<id>` | the line the PC reads: only commands that are waiting or just taken, oldest first |
+| `n/<key>#<nonce>` | "this key already sent this nonce" - a retry returns the first command and doesn't run twice |
+| `m/relay` | when the PC and a phone were last seen, where the PC said to go next, the revoked keys, and when the store began |
+| `u/<period>` | the usage counts of the month: each instance adds its own with an atomic add, and takes the total back |
+
+Each change of a command's state is a conditional write (`pending` to `taken`, `taken` to `done`), so a command is handed to the PC once even when two instances look in the same moment. A
+command past its time reads as expired and the table drops the row a few minutes later. A push that is the same as what is stored writes nothing. Presence is written at most every 15 s
+per instance and read at most every 3 s, which is fine for the windows it feeds (a minute and more). The relay's "uptime" for the PC is the store's age, so an instance that is recycled doesn't
+look like a restart and the PC doesn't give counts back.
+
+Not shared (per instance, on purpose): the rate limits (a few instances means a few times the limit, still small), and the request log (`/v1/logs` shows the instance that answers; every instance's
+log is in the host's log service, CloudWatch on AWS).
 
 ## Access keys
 
@@ -111,7 +144,9 @@ The pairing code carries every enabled target, so one paste pairs the phone with
 | `Period`, `NearPercent`, `StopPercent`, `LingerSeconds` | `month`, `80`, `95`, `60` | the meter |
 | `KeyPerMinute`, `BadKeysPer10Min` | `300`, `12` | throttles |
 | `LogKeep`, `LogToConsole` | `2000`, `true` | the request log: in memory, and on the console for the host's log service |
-| `DataDir` | (none) | a persistent folder for `usage.json`, if the host has one |
+| `DataDir` | (none) | a persistent folder for `usage.json`, if the host has one (not used with a shared store) |
+| `Store` | `memory` | `memory` or `dynamodb` (see "Where the state lives"; `dynamodb` needs the AWS build) |
+| `Table`, `Region`, `DynamoEndpoint` | `alexander-relay`, (the host's), (AWS) | the DynamoDB table, its region, and an address for a local DynamoDB instead of AWS |
 | `WebRoot` | (auto) | where the phone app is |
 
 ## Deploying
@@ -130,7 +165,7 @@ on this PC, give the cloud only the hashes; wait for `/healthz`; then protect th
 |---|---|
 | **IBM Code Engine** | the walkthrough: [`docs\IBM-Setup.md`](docs/IBM-Setup.md). Builds the image on IBM, min 0 / max 1 instance |
 | **Azure Container Apps** | `az containerapp up --source` builds in a Container Registry it makes: that registry, the environment and the log workspace can cost money outside the free grant. `-Remove -DeleteGroup` removes them all |
-| **AWS Lambda** | zip package, a Function URL, no API Gateway. **No long polling** (`MaxWaitSeconds=0`): the first command after idle takes a minute or two. Its memory is whatever the one warm instance holds, and concurrency is pinned to 1 (a new account may refuse: the script warns). Needs the `dotnet10` Lambda runtime: if AWS has none for you yet, use Azure or IBM |
+| **AWS Lambda** | the walkthrough: [`docs\AWS-Setup.md`](docs/AWS-Setup.md). Zip package, a Function URL, no API Gateway, and (default `-Store dynamodb`) a DynamoDB table every instance shares. **No long polling** (`MaxWaitSeconds=0`): the first command after idle takes a minute or two. `-Update` upgrades a function that is already there and keeps its keys. `-Store memory` is the original pipeline (one instance's memory, concurrency pinned to 1 - a new account is refused that). Needs the `dotnet10` Lambda runtime: if AWS has none for you yet, use Azure or IBM |
 
 ## Testing it (nothing leaves the machine)
 
@@ -144,12 +179,27 @@ dotnet build Alexander.GUI\Alexander.ProxyServer -c Release -p:OutDir=<scratch>\
 PC agent against **two** real local relays (failover, handoff, restart recovery, revocation, inbox import, and that no secret reaches a log). Run no
 cloud deploy to test: the scripts' dry run is the test.
 
+`tests\store` tests the stores themselves (it compiles the relay's own source files): the in-memory ones; the shared ones over a fake table, as one instance and as **several at once** (a
+command queued on one, handed over on another, answered on a third, read on a fourth; twelve commands taken by three instances at the same moment, each exactly once; sixteen
+pushes to one channel at once; usage counts that add up; a table that is down). With `ALX_TEST_TABLE=<name>-test` set and the AWS CLI signed in, the same checks also run against a real
+DynamoDB table (only a name ending in `-test`: the test empties it).
+
+```powershell
+dotnet build Alexander.GUI\Alexander.ProxyServer\tests\store -c Release -p:OutDir=<scratch>\store\
+dotnet <scratch>\store\Store.dll
+```
+
 ## Known limits (read before relying on it)
 
-- `Deploy-Aws.ps1` has been run for real once (2026-12-08, us-east-1): the relay is live on a Lambda Function URL and serves its routes and the phone app. `Deploy-Ibm.ps1` and
-  `Deploy-Azure.ps1` have never been run against a real account (IBM's card check refused the sign-up), and the IBM free-tier numbers were not confirmed. On a new AWS account the
-  reserved-concurrency step is refused, so the relay can run more than one instance. Walkthrough: [`docs\AWS-Setup.md`](docs/AWS-Setup.md).
+- `Deploy-Aws.ps1` was run for real once (2026-12-08, us-east-1) in the original `memory` form: the relay went live on a Lambda Function URL and served its routes and the phone app, but
+  on a new AWS account the reserved-concurrency step is refused, so Lambda ran more than one instance and the phone's commands were lost between them (confirmed 2026-12-09 from the relay's
+  own log). The DynamoDB store (`-Store dynamodb`, the default) is the fix: written and tested against a fake table with several instances; **see the changelog for whether it has run against the real service yet**.
+  `Deploy-Ibm.ps1` and `Deploy-Azure.ps1` have never been run against a real account (IBM's card check refused the sign-up), and the IBM free-tier numbers were not confirmed.
 - A command in flight when a relay goes over is lost (the phone sees a timeout and can send it again).
 - State is plaintext to the host. Do not put anything on a channel you would not give the host.
 - The pairing code travels by paste. It holds the phone key and the signing secret.
-- One instance only on every host (state is in memory). Two would each hold half of it.
+- With the default `memory` store, one instance only (state is in memory): two would each hold half of it. A host that can't be pinned to one needs the shared store (so far: DynamoDB, on AWS).
+- A shared store makes each request cost a few reads and writes of the table. The table is sized inside DynamoDB's always-free allowance, but the relay's own usage meter doesn't count those units: watch
+  the table's consumed capacity in the AWS console if you push the request limit up.
+- Two instances pushing the **same channel** in the same instant (the PC pushes one channel at a time, so this should not happen) could briefly show one's content under the other's version; the next
+  push puts it right.

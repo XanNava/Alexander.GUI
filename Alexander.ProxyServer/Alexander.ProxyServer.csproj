@@ -3,7 +3,7 @@
   <!--
     Alexander.ProxyServer - the relay between the PC and the phone. It runs on a free cloud host (IBM Code Engine,
     Azure App Service, AWS Lambda, ...) and never needs an inbound port on the PC: the PC's agent pushes state up and
-    pulls commands down, the phone reads the state and queues commands. No NuGet packages: the framework only.
+    pulls commands down, the phone reads the state and queues commands. No NuGet packages in the default build: the framework only.
     How it works and how to run it: README.md. Deploying it: deploy\*.ps1.
   -->
   <PropertyGroup>
