@@ -353,6 +353,54 @@ internal sealed class PhoneProjects(PhoneContext context) {
 		return PhoneJson.Reply(200, new JsonObject { ["projects"] = array });
 	}
 
+	// The home-screen widget's whole answer (Alexander.UI.Mobile\widget): totals over every project, and the names of up to three workers that
+	// are running / waiting for the user. Nothing in it moves with the clock, so the relay agent pushes it only when something really changed.
+	public async Task<(int, string)> WidgetJsonAsync(CancellationToken token) {
+		int projects = 0, workers = 0, running = 0, waiting = 0, failed = 0;
+		var runningNames = new List<string>();
+		var waitingNames = new List<string>();
+
+		foreach (var project in await ListAsync(token).ConfigureAwait(false)) {
+			projects++;
+
+			foreach (var worker in await WorkersOfAsync(project, token).ConfigureAwait(false)) {
+				workers++;
+
+				if (Load(worker.Path) is not { } file) {
+					continue;
+				}
+
+				var name = System.IO.Path.GetFileNameWithoutExtension(worker.Path);
+
+				switch (StateOf(file, context.Runs.IsRunning(worker.Path))) {
+					case "running": running++; runningNames.Add(name); break;
+					case "waiting" or "paused": waiting++; waitingNames.Add(name); break;
+					case "failed": failed++; break;
+				}
+			}
+		}
+
+		JsonArray Few(List<string> names) {
+			var array = new JsonArray();
+
+			foreach (var name in names.Order(StringComparer.OrdinalIgnoreCase).Take(3)) {
+				array.Add(PhoneJson.Clip(name, 40));
+			}
+
+			return array;
+		}
+
+		return PhoneJson.Reply(200, new JsonObject {
+			["projects"] = projects,
+			["workers"] = workers,
+			["running"] = running,
+			["waiting"] = waiting,
+			["failed"] = failed,
+			["runningNames"] = Few(runningNames),
+			["waitingNames"] = Few(waitingNames)
+		});
+	}
+
 	public async Task<(int, string)> WorkersJsonAsync(string projectId, CancellationToken token) {
 		if ((await ListAsync(token).ConfigureAwait(false)).FirstOrDefault(project => project.Id == projectId) is not { } found) {
 			return (404, PhoneJson.Error("no such project"));

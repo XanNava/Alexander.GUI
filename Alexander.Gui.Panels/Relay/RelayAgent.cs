@@ -28,7 +28,11 @@ internal sealed partial class RelayAgent : IDisposable {
 	private static readonly (string Channel, string Path, int FastS, int IdleS)[] Channels = [
 		("projects", "/v1/projects", 5, 240),
 		("runs", "/v1/runs", 2, 90),
-		("usage", "/v1/usage", 60, 900)
+		("usage", "/v1/usage", 60, 900),
+
+		// The home-screen widget's few numbers (PhoneApi route /v1/widget). The widget polls with a read-only key and doesn't count as a phone
+		// looking, so this is only as often as it needs to be.
+		("widget", "/v1/widget", 30, 240)
 	];
 
 	private static readonly TimeSpan StandbyProbe = TimeSpan.FromMinutes(15);
@@ -243,6 +247,26 @@ internal sealed partial class RelayAgent : IDisposable {
 
 		var bundle = new JsonObject { ["v"] = 1, ["targets"] = list, ["sign"] = secret };
 		return "alxp1." + RelayCommandGuard.Base64Url(Encoding.UTF8.GetBytes(bundle.ToJsonString()));
+	}
+
+	// What the home-screen widget (Alexander.UI.Mobile\widget) is given: every enabled target's address and its READ-ONLY widget key. Never the phone key and
+	// never the signing secret, so a widget (or a leaked code) can look at the state but can't send anything to the PC. null with the reason when it can't be made.
+	public string? WidgetPairingText(out string why) {
+		why = "";
+		var list = new JsonArray();
+
+		foreach (var target in Snapshot().Where(item => item.Config.Enabled)) {
+			if (target.Config.WidgetKey.Length > 0 && Read(target.Config.WidgetKey) is { Length: > 0 } key) {
+				list.Add(new JsonObject { ["name"] = target.Name, ["url"] = target.Url, ["key"] = key });
+			}
+		}
+
+		if (list.Count == 0) {
+			why = "no server has a widget key yet (deploy it again with Deploy-Aws.ps1 -Update: that makes one)";
+			return null;
+		}
+
+		return "alxw1." + RelayCommandGuard.Base64Url(Encoding.UTF8.GetBytes(new JsonObject { ["v"] = 1, ["targets"] = list }.ToJsonString()));
 	}
 
 	// A new signing secret: every phone paired so far stops working until it is paired again.

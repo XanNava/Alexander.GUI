@@ -165,6 +165,9 @@ internal sealed class PhoneRouter(PhoneContext context) {
 			case ("usage", 1, "GET"):
 				return await context.Runs.UsageJsonAsync(token).ConfigureAwait(false);
 
+			case ("widget", 1, "GET"):
+				return await context.Projects.WidgetJsonAsync(token).ConfigureAwait(false);
+
 			case ("admin", 2, "GET") when seg[1] == "push":
 				return (200, context.Notify.StatusJson().ToJsonString());
 
