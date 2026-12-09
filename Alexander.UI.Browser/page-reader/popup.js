@@ -203,7 +203,7 @@ $("testToken").addEventListener("click", async () => {
 $("forgetToken").addEventListener("click", async () => {
 	await chrome.storage.local.remove("token");
 	$("token").value = "";
-	say("connection", "Token removed from this browser. (To switch Alexander's side off too, use "Turn page reader off" in Alexander.)");
+	say("connection", "Token removed from this browser. (To switch Alexander's side off too, use “Turn page reader off” in Alexander.)");
 });
 
 (async () => {
