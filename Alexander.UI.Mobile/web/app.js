@@ -11,7 +11,7 @@ const gearBtn = document.getElementById('gear');
 const banner = document.getElementById('banner');
 const toastEl = document.getElementById('toast');
 
-const app = { auth: null, me: null, timers: [], gen: 0, toastTimer: 0 };
+const app = { auth: null, me: null, timers: [], gen: 0, toastTimer: 0, select: null };
 
 // --- small helpers --------------------------------------------------------------------
 
@@ -87,6 +87,8 @@ function setBar(title, back, gear) {
 	backBtn.hidden = !back;
 	backBtn.onclick = back ? () => { location.hash = back; } : null;
 	gearBtn.hidden = !gear;
+	menuBtn.hidden = !gear;
+	menuClose();
 }
 
 // Through a relay every refresh is several requests of a free-tier allowance, so things are looked at a good deal less often.
@@ -248,6 +250,7 @@ async function withStepUp(work) {
 async function route() {
 	const gen = ++app.gen;
 	stopTimers();
+	selectBar();
 	view.replaceChildren(h('p', { class: 'empty', text: 'Loading…' }));
 
 	try {
@@ -287,6 +290,7 @@ async function route() {
 			case 'w': return await workerView(gen, parts[1] || '');
 			case 's': return Relay.active ? await relayStatusView(gen) : await securityView(gen);
 			case 'r': return await relayStatusView(gen);
+			case 'f': return await friendsView(gen);
 			default: return await projectsView(gen);
 		}
 	} catch (error) {
@@ -479,10 +483,16 @@ async function workersView(gen, projectId) {
 				sub.push(ago(worker.lastRun));
 			}
 
-			rows.push(h('a', { class: 'row' + (worker.parent ? ' child' : ''), href: `#/w/${worker.id}` },
-				h('span', { class: `dot ${worker.state}` }),
-				h('span', { class: 'grow' }, h('div', { class: 'name', text: worker.name }), h('div', { class: 'sub', text: sub.join(' · ') })),
-				worker.risky ? h('span', { class: 'chip warn', title: 'Asks you to type its name before it runs', text: '⚠' }) : null));
+			rows.push(app.select
+				? pickRow(worker, sub)
+				: h('a', { class: 'row' + (worker.parent ? ' child' : ''), href: `#/w/${worker.id}` },
+					h('span', { class: `dot ${worker.state}` }),
+					h('span', { class: 'grow' }, h('div', { class: 'name', text: worker.name }), h('div', { class: 'sub', text: sub.join(' · ') })),
+					worker.risky ? h('span', { class: 'chip warn', title: 'Asks you to type its name before it runs', text: '⚠' }) : null));
+		}
+
+		if (app.select) {
+			rows.unshift(pickAllRow(data.workers, () => paint().catch(() => {})));
 		}
 
 		holder.replaceChildren(...rows);
@@ -866,4 +876,5 @@ Relay.onChange(() => {
 	}
 });
 
+menuInit();
 Relay.init().catch(() => {}).then(route);

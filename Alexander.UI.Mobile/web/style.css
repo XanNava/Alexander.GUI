@@ -147,3 +147,48 @@ dialog li { margin: 4px 0; }
 
 .audit { font-size: .8rem; color: var(--dim); border-bottom: 1px solid var(--line); padding: 6px 2px; word-break: break-word; }
 .audit b { color: var(--text); font-weight: 600; }
+
+/* The drop-down menu at the top (the owner's app and a friend's page). */
+.menu {
+	position: absolute; right: 8px; top: calc(100% + 4px); z-index: 10;
+	width: min(92vw, 340px); padding: 6px;
+	background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 10px 28px rgba(0, 0, 0, .55);
+}
+.menu[hidden] { display: none; }
+.menu button.item {
+	display: flex; align-items: center; width: 100%; min-height: var(--tap); padding: 0 12px; border: 0; border-radius: 10px;
+	background: transparent; color: var(--text); font: inherit; text-align: left;
+}
+.menu button.item:hover, .menu button.item:active { background: var(--panel-2); }
+.menu button.item.danger { color: #ffb4b4; }
+.menu hr { border: 0; border-top: 1px solid var(--line); margin: 6px 0; }
+.menu .field { padding: 4px 8px 6px; }
+.menu .field label { margin: 6px 0 4px; }
+.menu .inline { display: flex; gap: 8px; align-items: center; }
+.menu .inline input { flex: 1; min-width: 0; }
+.menu .inline .btn { min-height: var(--tap); padding: 0 14px; }
+.menu .note { margin: 6px 8px; }
+
+/* Picking workers to share. */
+#selbar {
+	position: fixed; left: 0; right: 0; bottom: 0; z-index: 6;
+	display: flex; align-items: center; gap: 10px;
+	padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+	background: var(--panel); border-top: 1px solid var(--accent);
+}
+#selbar[hidden] { display: none; }
+#selbar .grow { flex: 1; min-width: 0; }
+.row.pick { cursor: pointer; }
+.row.pick input[type="checkbox"] { flex: none; }
+
+/* A friend's page: what was shared with them. */
+.card .row.plain { border: 0; background: transparent; padding: 0; margin: 0 0 6px; min-height: 0; }
+.tldr { margin: 8px 0; padding: 8px 10px; border-left: 3px solid var(--accent); background: var(--panel-2); border-radius: 0 10px 10px 0; }
+.tldr .kind { font-size: .72rem; font-weight: 700; letter-spacing: .05em; color: var(--accent); }
+.tldr ul { margin: 6px 0 0; padding-left: 18px; color: var(--dim); font-size: .92rem; }
+.card details { margin-top: 8px; }
+.card summary { cursor: pointer; color: var(--dim); min-height: 32px; display: flex; align-items: center; }
+.qs { margin-top: 8px; }
+.q { padding: 6px 0; border-top: 1px solid var(--line); }
+.q .qtext { white-space: pre-wrap; word-break: break-word; }
+.q .ans { margin-top: 2px; padding: 6px 10px; border-radius: 8px; background: #10141a; color: var(--ok); white-space: pre-wrap; word-break: break-word; }
