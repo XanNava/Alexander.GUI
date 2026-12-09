@@ -121,6 +121,14 @@ app.Use(async (context, next) => {
 			return;
 		}
 
+		// A shared store: take in what the other instances counted, saw and decided (each is a visit at most every few seconds).
+		if (usageSync is not null) {
+			await usageSync.SyncAsync(start, TimeSpan.FromSeconds(10));
+		}
+
+		await relay.SyncAsync(start);
+		ApplyRevoked();
+
 		var usage = meter.Snapshot();
 		headers["X-Alexander-Limit"] = usage.Level;
 		headers["X-Alexander-Reset"] = Http.Iso(usage.ResetAt);
@@ -161,6 +169,9 @@ app.Use(async (context, next) => {
 		var sent = context.Items.TryGetValue("out", out var counted) && counted is long bytes ? bytes : context.Response.ContentLength ?? 0;
 		meter.Record(start, end, context.Request.ContentLength ?? 0, sent);
 
+		// Tell a shared store who was just seen (it only writes when that is news; it never throws).
+		await relay.SyncAsync(end);
+
 		if (context.Items.TryGetValue("note", out var said) && said is string text) {
 			note = note is null ? text : note + "; " + text;
 		}
@@ -195,9 +206,15 @@ app.MapGet("/v1/status", async context => {
 
 	var now = meter.Now;
 	NotePhone(who, now);
+
+	// The numbers shown here are the whole relay's: look at the shared total again if it is older than a few seconds.
+	if (usageSync is not null) {
+		await usageSync.SyncAsync(now, TimeSpan.FromSeconds(5));
+	}
+
 	var usage = meter.Snapshot();
 	var last = relay.LastAgent;
-	var (pending, taken) = commands.Counts();
+	var (pending, taken) = await commands.CountsAsync();
 
 	await Http.Reply(context, 200, new {
 		name = options.Name,
@@ -212,8 +229,10 @@ app.MapGet("/v1/status", async context => {
 		pollHintMs = relay.PollHintMs(now),
 		// How often the PC looks for commands while nobody is using the app: what a phone's first command may have to wait for.
 		idlePollS = options.IdlePollSeconds,
-		channels = state.Versions(),
-		queue = new { pending, taken }
+		channels = await state.VersionsAsync(),
+		queue = new { pending, taken },
+		// Where the relay keeps its state: "memory" (this instance) or "dynamodb" (shared by every instance).
+		store = relay.Shared ? "dynamodb" : "memory"
 	});
 });
 
@@ -227,7 +246,7 @@ app.MapGet("/v1/state/{channel}", async context => {
 
 	var name = (string?)context.Request.RouteValues["channel"] ?? "";
 
-	if (!StateChannels.ValidName(name)) {
+	if (!StateRules.ValidName(name)) {
 		await Http.Reply(context, 400, new { error = "bad channel name" });
 		return;
 	}
@@ -235,7 +254,7 @@ app.MapGet("/v1/state/{channel}", async context => {
 	NotePhone(who, meter.Now);
 	var since = long.TryParse(context.Request.Query["since"], out var version) ? version : 0;
 	var wait = Http.Wait(context, options.MaxWaitSeconds);
-	var entry = wait > TimeSpan.Zero ? await state.WaitAsync(name, since, wait, context.RequestAborted) : state.Get(name);
+	var entry = wait > TimeSpan.Zero ? await state.WaitAsync(name, since, wait, context.RequestAborted) : await state.GetAsync(name, since);
 
 	if (entry is null) {
 		await (wait > TimeSpan.Zero ? Http.NoContent(context) : Http.Reply(context, 404, new { error = "the PC hasn't sent this yet" }));
@@ -259,7 +278,7 @@ app.MapPost("/v1/commands", async context => {
 
 	var now = meter.Now;
 	NotePhone(who, now);
-	var text = await Http.Body(context, CommandQueue.MaxBodyChars + 2000);
+	var text = await Http.Body(context, CommandLimits.MaxBodyChars + 2000);
 	JsonElement body;
 
 	try {
@@ -293,7 +312,7 @@ app.MapPost("/v1/commands", async context => {
 		method is not ("GET" or "POST" or "PATCH" or "PUT" or "DELETE") ? "bad method"
 		: !Regex.IsMatch(path, @"^/v1/[A-Za-z0-9._~/%-]{1,420}$") || path.Contains("..", StringComparison.Ordinal) ? "bad path"
 		: !Regex.IsMatch(query, @"^[A-Za-z0-9._~%&=+-]{0,300}$") ? "bad query"
-		: commandBody.Length > CommandQueue.MaxBodyChars ? "body too big"
+		: commandBody.Length > CommandLimits.MaxBodyChars ? "body too big"
 		: !Regex.IsMatch(nonce, @"^[A-Za-z0-9_-]{8,64}$") ? "bad nonce"
 		: !Regex.IsMatch(sig, @"^[A-Za-z0-9_-]{20,128}$") ? "bad signature shape"
 		: Math.Abs(ts - now.ToUnixTimeSeconds()) > 86_400 ? "bad time"
@@ -305,7 +324,7 @@ app.MapPost("/v1/commands", async context => {
 		return;
 	}
 
-	var (command, duplicate, error) = commands.Enqueue(who.Id, method, path, query, commandBody, nonce, ts, sig, now);
+	var (command, duplicate, error) = await commands.EnqueueAsync(who.Id, method, path, query, commandBody, nonce, ts, sig, now);
 
 	if (command is null) {
 		context.Items["note"] = "queue full";
@@ -345,22 +364,22 @@ app.MapPut("/v1/state/{channel}", async context => {
 	var now = meter.Now;
 	relay.AgentSeen(now);
 	var name = (string?)context.Request.RouteValues["channel"] ?? "";
-	var text = await Http.Body(context, StateChannels.MaxBytes);
+	var text = await Http.Body(context, StateRules.MaxBytes);
 
 	if (text is null) {
 		await Http.Reply(context, 413, new { error = "too big" });
 		return;
 	}
 
-	var (entry, changed, error) = state.Put(name, text, now);
+	var (put, error) = await state.PutAsync(name, text, now);
 
-	if (entry is null) {
+	if (put is null) {
 		context.Items["note"] = error;
 		await Http.Reply(context, 400, new { error });
 		return;
 	}
 
-	await Http.Reply(context, 200, new { version = entry.Version, changed });
+	await Http.Reply(context, 200, new { version = put.Version, changed = put.Changed });
 });
 
 // GET /v1/agent/next[?wait=<seconds>&max=<n>] - the commands waiting for the PC, handed over once.
@@ -379,9 +398,10 @@ app.MapGet("/v1/agent/next", async context => {
 		commands = taken.Select(command => new { command.Id, command.By, command.Method, command.Path, command.Query, command.Body, command.Nonce, command.Ts, command.Sig }),
 		pollHintMs = relay.PollHintMs(now),
 		now = Http.Iso(now),
-		// What the relay holds, so the PC sees at once when it has been restarted and lost its state.
+		// What the relay holds, so the PC sees at once when it has been restarted and lost its state. (With a shared store
+		// nothing is lost when an instance is recycled, so the uptime is the store's, and only a wiped store moves it back.)
 		uptimeS = (int)(now - relay.Started).TotalSeconds,
-		channels = state.Versions()
+		channels = await state.VersionsAsync()
 	});
 });
 
@@ -392,7 +412,7 @@ app.MapPost("/v1/agent/result/{id}", async context => {
 	}
 
 	relay.AgentSeen(meter.Now);
-	var text = await Http.Body(context, CommandQueue.MaxResultChars + 100);
+	var text = await Http.Body(context, CommandLimits.MaxResultChars + 100);
 	int status;
 	string result;
 
@@ -406,7 +426,7 @@ app.MapPost("/v1/agent/result/{id}", async context => {
 		return;
 	}
 
-	await (commands.Complete((string?)context.Request.RouteValues["id"] ?? "", status, result, meter.Now)
+	await (await commands.CompleteAsync((string?)context.Request.RouteValues["id"] ?? "", status, result, meter.Now)
 		? Http.NoContent(context)
 		: Http.Reply(context, 404, new { error = "no such command waiting for an answer" }));
 });
@@ -427,7 +447,7 @@ app.MapPut("/v1/agent/handoff", async context => {
 			: [];
 		var reason = document.RootElement.TryGetProperty("reason", out var why) && why.ValueKind == JsonValueKind.String ? why.GetString() : null;
 
-		relay.Handoff = to.Length == 0 ? null : new Handoff(to, now, reason is { Length: > 200 } ? reason[..200] : reason);
+		await relay.SetHandoffAsync(to.Length == 0 ? null : new Handoff(to, now, reason is { Length: > 200 } ? reason[..200] : reason));
 		await Http.Reply(context, 200, new { ok = true, to });
 	}
 	catch (JsonException) {
@@ -449,7 +469,8 @@ app.MapPut("/v1/agent/revoked", async context => {
 			? list.EnumerateArray().Select(item => item.ValueKind == JsonValueKind.String ? item.GetString() ?? "" : "").Where(text => text.Length > 0).Take(100).ToArray()
 			: [];
 
-		keys.SetRevoked(ids);
+		await relay.SetRevokedAsync(ids);
+		ApplyRevoked();
 		context.Items["note"] = $"revoked list: {ids.Length}";
 		await Http.Reply(context, 200, new { ok = true, count = ids.Length });
 	}
@@ -478,8 +499,10 @@ app.MapPost("/v1/agent/seed", async context => {
 			}
 		}
 
-		var applied = meter.Seed(period, values);
-		context.Items["note"] = applied ? "usage seeded" : "usage seed ignored (other period)";
+		// With a shared store the counts survive an instance being recycled, and giving back what one instance last read would only
+		// add what the others have already counted: nothing to give back.
+		var applied = usageSync is null && meter.Seed(period, values);
+		context.Items["note"] = applied ? "usage seeded" : usageSync is not null ? "usage seed ignored (the shared store keeps the counts)" : "usage seed ignored (other period)";
 		await Http.Reply(context, 200, new { applied });
 	}
 	catch (JsonException) {
@@ -556,6 +579,17 @@ async Task<Principal?> Authorize(HttpContext context, params string[] anyOf) {
 	}
 
 	return who;
+}
+
+// The keys the PC said must stop working (here or, with a shared store, on another instance): handed to the key check when the
+// list changed.
+void ApplyRevoked() {
+	var stamp = relay.RevokedStamp;
+
+	if (stamp != revokedSeen) {
+		revokedSeen = stamp;
+		keys.SetRevoked(relay.Revoked);
+	}
 }
 
 // A phone looking (not the PC's agent or the admin key) is what makes the PC wait for commands instead of looking now and then.

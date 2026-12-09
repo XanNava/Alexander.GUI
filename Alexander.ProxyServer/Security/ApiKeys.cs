@@ -36,7 +36,7 @@ public sealed class ApiKeys {
 	private static readonly byte[] Nothing = SHA256.HashData("no such key"u8);
 
 	private readonly Dictionary<string, KeyRecord> byId = new(StringComparer.Ordinal);
-	private readonly ConcurrentDictionary<string, byte> revoked = new(StringComparer.Ordinal);
+	private volatile ConcurrentDictionary<string, byte> revoked = new(StringComparer.Ordinal);
 	private readonly ConcurrentDictionary<string, DateTimeOffset> lastUsed = new(StringComparer.Ordinal);
 
 	public ApiKeys(string keysJson, out string problem) {
@@ -121,13 +121,16 @@ public sealed class ApiKeys {
 
 	// The PC says which keys are revoked, every time it connects: a relay that restarts forgets what it was told, the PC doesn't.
 	public void SetRevoked(IEnumerable<string> ids) {
-		revoked.Clear();
+		// Built aside and swapped in: a request that checks a key meanwhile sees the old list or the new one, never an empty one.
+		var next = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
 
 		foreach (var id in ids) {
 			if (id.Length is >= 4 and <= 12) {
-				revoked[id] = 0;
+				next[id] = 0;
 			}
 		}
+
+		revoked = next;
 	}
 
 	public IEnumerable<object> List() =>
