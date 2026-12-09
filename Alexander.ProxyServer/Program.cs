@@ -17,9 +17,10 @@ using Amazon.Lambda.AspNetCoreServer.Hosting;
 //   PC (agent)  --POST /v1/agent/result/{id}->  relay   <--GET  /v1/commands/{id}-----  phone   and their answers
 //
 // Everything is authenticated with an access key (Authorization: Bearer alxr_...); a request without one gets 401 and nothing
-// else. The relay holds no truth of its own: the latest state and the queue of commands live in memory, and the PC pushes
-// again when the relay has been restarted. It counts what it uses and says so (X-Alexander-Limit) so the PC and the phone
-// can move to the next target before the host cuts this one off.
+// else. The relay holds no truth of its own: the latest state and the queue of commands live in memory (one instance) or in a
+// DynamoDB table every instance shares (Relay__Store, see Storage\), and the PC pushes again when the relay has lost them. It
+// counts what it uses and says so (X-Alexander-Limit) so the PC and the phone can move to the next target before the host cuts
+// this one off.
 const string Version = "1.0.0";
 
 var builder = WebApplication.CreateBuilder(args);
@@ -42,10 +43,16 @@ var options = builder.Configuration.GetSection(RelayOptions.Section).Get<RelayOp
 var keys = new ApiKeys(options.KeysJson, out var keyProblem);
 var meter = new UsageMeter(options);
 var log = new RequestLog(options);
-var state = new StateChannels();
-var commands = new CommandQueue(options);
 var throttle = new Throttle();
-var relay = new RelayState(options);
+
+// What the relay remembers: this process's memory, or a table every instance shares (Relay__Store). Past this line the program
+// only knows the interfaces.
+var stores = RelayStores.Create(options, meter, text => log.Event(text));
+var state = stores.State;
+var commands = stores.Commands;
+var relay = stores.Relay;
+var usageSync = stores.Usage;
+var revokedSeen = 0L;
 
 var origins = RelayOptions.List(options.AllowedOrigins).Select(Http.Origin).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
 var peers = RelayOptions.List(options.Peers).Select(Http.Origin).OfType<string>().ToArray();
@@ -67,7 +74,7 @@ app.Lifetime.ApplicationStopping.Register(() => {
 	}
 });
 
-log.Event($"start {Version} name={options.Name} keys={keys.Count} period={options.Period} web={(webRoot is null ? "none" : "yes")} maxWait={options.MaxWaitSeconds}s");
+log.Event($"start {Version} name={options.Name} keys={keys.Count} period={options.Period} web={(webRoot is null ? "none" : "yes")} maxWait={options.MaxWaitSeconds}s store={(relay.Shared ? "dynamodb:" + options.Table : "memory")}");
 
 if (keyProblem.Length > 0) {
 	log.Event(keyProblem);
