@@ -50,8 +50,8 @@ or `Deploy-Aws.ps1 -Go -Update -NewWidgetKey` which replaces it (the old one sto
 | The key on this PC | `relay\targets.json` (`widgetKey`, DPAPI-protected), filled from `relay\inbox\<server>.widget.json` by the agent | so the panel / `Relay.ps1 widget` can make the code |
 
 **Until all three are in place the widget shows "Key rejected" (the relay does not know the key), "No answer yet", or an empty / old summary.** It also needs the server to be reachable:
-with the AWS login expired nothing can be deployed (the relay itself keeps running), and the in-memory relay can answer a different instance than the one the PC pushed to, which is the
-reason for the DynamoDB store.
+with the AWS login expired nothing can be deployed (the relay itself keeps running). The relay has used the shared DynamoDB store since 2026-12-09, so every Lambda instance answers from
+the same data (with the old in-memory store the widget could have asked an instance the PC had never pushed to, and seen nothing).
 
 ## How it works
 
