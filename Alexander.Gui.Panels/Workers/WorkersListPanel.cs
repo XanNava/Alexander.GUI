@@ -20,7 +20,10 @@ public sealed class WorkerListItem : INotifyPropertyChanged {
 	private bool paintedSelected;
 
 	public WorkerListItem(string path, string name, string detail, bool disabled, bool paused, bool failed, Action<WorkerListItem> toggle, int depth = 0,
-		bool hasChildren = false, bool collapsed = false, Action<WorkerListItem>? collapse = null) {
+		bool hasChildren = false, bool collapsed = false, Action<WorkerListItem>? collapse = null, WorkerRowLook? style = null, string? bannerPath = null) {
+		Style = style is { } own && !own.IsPlain() ? own : null;
+		BannerFile = bannerPath ?? WorkerLooks.ExistingImage(Style);
+		OwnColor = Style?.Color is { } text ? WorkerColors.Parse(text) : null;
 		Depth = depth;
 		HasChildren = hasChildren;
 		Collapsed = collapsed;
@@ -37,18 +40,34 @@ public sealed class WorkerListItem : INotifyPropertyChanged {
 	public bool Paused { get; }
 	public bool Failed { get; }
 
+	// The worker's own look (a colour and/or a banner picture, kept in the panel's state "workers.looks",
+	// see WorkerRowLook.cs); null = none. BannerFile: the picture's file, when it has one and it is there.
+	// BannerStatus: what the row's picture layer says ("loaded 640x360", "failed: ...") - for the snapshot.
+	public WorkerRowLook? Style { get; }
+	public string? BannerFile { get; }
+	public Windows.UI.Color? OwnColor { get; }
+	public string BannerStatus { get; set; } = "";
+
 	// The row's colours by state (WorkerColors): playing > paused > error >
 	// selected > normal; a selected row in another state gets a purple frame.
+	// A plain row's normal colour is clear (the panel shows through, text in the theme's colour).
+	// A worker with a colour or a banner of its own keeps that behind its text: the state shows as a
+	// tint over it (RowTint), the picked row as a purple frame, a dimming layer (BannerShade) keeps the
+	// text readable over a picture, and HoverFill is what the pointer lights it with (a plain row has the
+	// list's own hover).
 	public Brush RowBackground { get; private set; } = Clear;
 	public Brush RowForeground { get; private set; } = Clear;
 	public Brush RowBorder { get; private set; } = Clear;
+	public Brush RowTint { get; private set; } = Clear;
+	public Brush BannerShade { get; private set; } = Clear;
+	public Brush HoverFill { get; private set; } = Clear;
 
 	public WorkerLook Look => state.Length > 0 ? WorkerLook.Playing
 		: Paused ? WorkerLook.Paused
 		: Failed ? WorkerLook.Error
 		: WorkerLook.Normal;
 
-	internal void Paint(WorkerColors colors, bool selected, bool force = false) {
+	internal void Paint(WorkerColors colors, bool selected, PanelTheme theme, bool force = false) {
 		var look = Look == WorkerLook.Normal && selected ? WorkerLook.Selected : Look;
 
 		if (!force && painted == look && paintedSelected == selected) {
@@ -57,11 +76,35 @@ public sealed class WorkerListItem : INotifyPropertyChanged {
 
 		painted = look;
 		paintedSelected = selected;
-		RowBackground = colors.Background(look);
-		RowForeground = colors.Text(look);
-		RowBorder = selected && look != WorkerLook.Selected ? colors.Background(WorkerLook.Selected) : Clear;
+		var purple = colors.Background(WorkerLook.Selected);
 
-		foreach (var name in new[] { nameof(RowBackground), nameof(RowForeground), nameof(RowBorder) }) {
+		if (OwnColor is null && BannerFile is null) {
+			RowBackground = colors.Background(look);
+			RowForeground = colors.IsClear(look) ? theme.Text : colors.Text(look);
+			RowBorder = selected && look != WorkerLook.Selected ? purple : Clear;
+			RowTint = Clear;
+			BannerShade = Clear;
+			HoverFill = Clear;
+		} else {
+			var faded = Disabled ? 0.45 : 1;
+			var stateColour = colors.Color(look);
+			RowBackground = OwnColor is { } own ? new SolidColorBrush(own) { Opacity = faded } : Clear;
+			RowBorder = selected ? purple : Clear;
+			RowTint = look == WorkerLook.Normal ? Clear
+				: new SolidColorBrush(Windows.UI.Color.FromArgb(look == WorkerLook.Selected ? (byte)0x59 : (byte)0x99, stateColour.R, stateColour.G, stateColour.B));
+			BannerShade = BannerFile is null ? Clear
+				: new SolidColorBrush(Windows.UI.Color.FromArgb((byte)Math.Round(Math.Clamp(Style?.Dim ?? 0.35, 0, 0.9) * 255), 0, 0, 0)) { Opacity = faded };
+
+			// White over a picture (it is dimmed); over a plain colour black or white to suit it - or
+			// the state's colour, when that is tinted over it.
+			RowForeground = BannerFile is not null ? new SolidColorBrush(Microsoft.UI.Colors.White)
+				: look != WorkerLook.Normal ? colors.Text(look)
+				: new SolidColorBrush(WorkerColors.IsLight(OwnColor!.Value) ? Microsoft.UI.Colors.Black : Microsoft.UI.Colors.White);
+
+			HoverFill = new SolidColorBrush(theme.IsDark ? Windows.UI.Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF) : Windows.UI.Color.FromArgb(0x22, 0, 0, 0));
+		}
+
+		foreach (var name in new[] { nameof(RowBackground), nameof(RowForeground), nameof(RowBorder), nameof(RowTint), nameof(BannerShade), nameof(HoverFill) }) {
 			PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
 		}
 	}
@@ -115,7 +158,8 @@ public sealed class WorkerListItem : INotifyPropertyChanged {
 	internal bool SameAs(WorkerListItem other) {
 		return Path == other.Path && Name == other.Name && Detail == other.Detail && Disabled == other.Disabled && Depth == other.Depth
 			&& HasChildren == other.HasChildren && Collapsed == other.Collapsed
-			&& Paused == other.Paused && Failed == other.Failed;
+			&& Paused == other.Paused && Failed == other.Failed
+			&& WorkerRowLook.Same(Style, other.Style) && string.Equals(BannerFile, other.BannerFile, StringComparison.OrdinalIgnoreCase);
 	}
 }
 
@@ -148,6 +192,7 @@ public sealed class WorkersListPanel : PanelLogic {
 	private const string OrderKey = "workers.order";
 	private const string SelectionKey = "workers.selection";
 	private const string CollapsedKey = "workers.collapsed";
+	private const string LooksKey = "workers.looks";
 
 	private readonly ObservableCollection<WorkerListItem> workers = [];
 	private FileSystemWatcher? watcher;
@@ -171,8 +216,14 @@ public sealed class WorkersListPanel : PanelLogic {
 			ShowActivity();
 		};
 
+		// Idle rows are clear and their text follows the theme: repaint when it changes.
+		Host.ThemeChanged += () => PaintAll(force: true);
+
 		var list = Part<ListView>("WorkerList");
 		list.ItemsSource = workers;
+
+		// A worker's banner picture and hover light are put into its row when the list makes or reuses one.
+		list.ContainerContentChanging += (_, args) => ApplyRow(args.ItemContainer as ListViewItem, args.InRecycleQueue ? null : args.Item as WorkerListItem);
 
 		list.SelectionChanged += (_, _) => {
 			PaintAll();
@@ -321,8 +372,14 @@ public sealed class WorkersListPanel : PanelLogic {
 
 		var selected = Part<ListView>("WorkerList").SelectedItem;
 
+		var theme = Host.Theme;
+
 		foreach (var item in workers) {
-			item.Paint(colors, ReferenceEquals(item, selected), force);
+			item.Paint(colors, ReferenceEquals(item, selected), theme, force);
+		}
+
+		if (force) {
+			RefreshBanners();
 		}
 	}
 
@@ -349,7 +406,7 @@ public sealed class WorkersListPanel : PanelLogic {
 	private MenuFlyout WorkerMenu(WorkerListItem item) {
 		var menu = new MenuFlyout();
 
-		void Add(string text, string tip, Action action) {
+		MenuFlyoutItem Add(string text, string tip, Action action) {
 			var entry = new MenuFlyoutItem { Text = text };
 			ToolTipService.SetToolTip(entry, tip);
 
@@ -363,6 +420,7 @@ public sealed class WorkersListPanel : PanelLogic {
 			};
 
 			menu.Items.Add(entry);
+			return entry;
 		}
 
 		var folder = Path.GetDirectoryName(item.Path) ?? "";
@@ -385,6 +443,13 @@ public sealed class WorkersListPanel : PanelLogic {
 
 		menu.Items.Add(new MenuFlyoutSeparator());
 		menu.Items.Add(CreateMenu(item.Path));
+		menu.Items.Add(new MenuFlyoutSeparator());
+
+		// The worker's own look: a colour, or a banner picture behind its row (kept in the panel's state, not in the .wrk).
+		menu.Items.Add(ColourMenu(item));
+		Add("Clear colour", "Takes this worker's own colour away", () => ChangeLook(item, look => look.Color = null)).IsEnabled = item.Style?.Color is not null;
+		Add("Banner image…", "A picture behind this worker's row: pick it, then fit, zoom, move and dim it with a preview", () => EditLookAsync(item).Forget(Host, "Row look"));
+		Add("Remove banner image", "Takes this worker's banner picture away", () => ChangeLook(item, look => look.Image = null)).IsEnabled = item.Style?.Image is not null;
 		menu.Items.Add(new MenuFlyoutSeparator());
 
 		Add("Copy worker path", $"Copies {item.Path} - the full path of its .wrk file", () => {
@@ -758,6 +823,160 @@ public sealed class WorkersListPanel : PanelLogic {
 		Host.Report($"Attached {Path.GetFileName(image)} to {steps.Count} AI step{(steps.Count == 1 ? "" : "s")} of {workerName}.", isError: false);
 	}
 
+	// --- a worker's own look: colour and banner picture ------------------------------
+
+	// "Set colour": the palette (a dot in each colour), and a custom one in the dialog.
+	private MenuFlyoutSubItem ColourMenu(WorkerListItem item) {
+		var sub = new MenuFlyoutSubItem { Text = "Set colour" };
+
+		foreach (var (name, code) in WorkerLooks.Palette) {
+			var entry = new MenuFlyoutItem {
+				Text = name,
+				Icon = new FontIcon { Glyph = "●", FontFamily = new FontFamily("Segoe UI"), Foreground = new SolidColorBrush(WorkerColors.Parse(code)!.Value) }
+			};
+
+			entry.Click += (_, _) => ChangeLook(item, look => look.Color = code);
+			sub.Items.Add(entry);
+		}
+
+		sub.Items.Add(new MenuFlyoutSeparator());
+		var custom = new MenuFlyoutItem { Text = "Custom colour…" };
+		ToolTipService.SetToolTip(custom, "Any colour (#RRGGBB or #AARRGGBB) - opens the row look dialog with a preview");
+		custom.Click += (_, _) => EditLookAsync(item).Forget(Host, "Row look");
+		sub.Items.Add(custom);
+		return sub;
+	}
+
+	// Changes one worker's look and saves it: nothing is kept for a worker with no colour and no picture.
+	private void ChangeLook(WorkerListItem item, Action<WorkerRowLook> change) {
+		var state = Host.LoadState<WorkerLooksState>(LooksKey);
+		var key = WorkerLooks.KeyOf(item.Path);
+		var before = state.Workers.TryGetValue(key, out var have) ? have : null;
+		var look = before?.Copy() ?? new WorkerRowLook();
+		change(look);
+		StoreLook(state, key, before, look);
+	}
+
+	private void StoreLook(WorkerLooksState state, string key, WorkerRowLook? before, WorkerRowLook look) {
+		if (look.IsPlain()) {
+			state.Workers.Remove(key);
+		} else {
+			state.Workers[key] = look;
+		}
+
+		Host.SaveState(LooksKey, state);
+
+		// A picture nobody uses any more goes from Alexander's folder.
+		if (before?.Image is { Length: > 0 } old && !string.Equals(old, look.Image, StringComparison.OrdinalIgnoreCase)) {
+			WorkerLooks.Release(old, state);
+		}
+
+		Fill();
+		RefreshBanners();
+	}
+
+	private async Task EditLookAsync(WorkerListItem item) {
+		if (colors is null) {
+			return;
+		}
+
+		var list = Part<ListView>("WorkerList");
+		var container = list.ContainerFromItem(item) as FrameworkElement;
+		var width = container is { ActualWidth: > 0 } ? container.ActualWidth : Math.Max(list.ActualWidth - 16, 320);
+		var height = container is { ActualHeight: > 0 } ? container.ActualHeight : 46;
+		var key = WorkerLooks.KeyOf(item.Path);
+		var start = Host.LoadState<WorkerLooksState>(LooksKey).Workers.TryGetValue(key, out var have) ? have.Copy() : new WorkerRowLook();
+
+		if (await WorkerLookDialog.AskAsync(Host, colors, item, start, width, height) is not { } result) {
+			return;
+		}
+
+		// Read again: the state may have changed while the dialog was open.
+		var state = Host.LoadState<WorkerLooksState>(LooksKey);
+		StoreLook(state, key, state.Workers.TryGetValue(key, out var before) ? before : null, result);
+		Host.Report(result.IsPlain() ? $"{item.Name} has no look of its own now." : $"Saved {item.Name}'s look.", isError: false);
+	}
+
+	// A row's banner picture and hover light, put in when the list makes or reuses its container (item null:
+	// the container goes back to the pool).
+	private void ApplyRow(ListViewItem? container, WorkerListItem? item) {
+		if (container is null) {
+			return;
+		}
+
+		HookHover(container);
+
+		if (WorkerRowVisuals.FindTagged(container, "rowbody") is not Grid body) {
+			// The template isn't built yet (a new row): once it has loaded.
+			if (item is not null) {
+				void Loaded(object sender, RoutedEventArgs e) {
+					container.Loaded -= Loaded;
+					ApplyRow(container, container.Content as WorkerListItem ?? item);
+				}
+
+				container.Loaded += Loaded;
+			}
+
+			return;
+		}
+
+		var banner = body.Children.OfType<BannerView>().FirstOrDefault();
+
+		if (banner is null) {
+			if (item?.BannerFile is null) {
+				return;
+			}
+
+			banner = new BannerView();
+			body.Children.Insert(0, banner);
+		}
+
+		banner.Show(item?.BannerFile, item?.Style, item?.Disabled ?? false, item is null ? null : status => item.BannerStatus = status);
+
+		if (item is not null) {
+			item.BannerStatus = banner.Status;
+		}
+	}
+
+	// Every row there is now gets its banner (after a look changed; rows made later come through ContainerContentChanging).
+	private void RefreshBanners() {
+		var list = Part<ListView>("WorkerList");
+
+		foreach (var item in workers) {
+			if (list.ContainerFromItem(item) is ListViewItem container) {
+				ApplyRow(container, item);
+			}
+		}
+	}
+
+	// The light a row with a colour or a picture shows under the pointer (the list's own hover is hidden behind
+	// its colour). Once per container.
+	private static void HookHover(ListViewItem container) {
+		if (container.Tag is "hooked") {
+			return;
+		}
+
+		container.Tag = "hooked";
+		container.PointerEntered += (_, _) => SetHover(container, on: true);
+		container.PointerExited += (_, _) => SetHover(container, on: false);
+	}
+
+	private static void SetHover(ListViewItem container, bool on) {
+		if (WorkerRowVisuals.FindTagged(container, "hover") is { } light) {
+			light.Opacity = on ? 1 : 0;
+		}
+	}
+
+	// A renamed worker keeps its look.
+	private void RenameLook(string oldPath, string newPath) {
+		var state = Host.LoadState<WorkerLooksState>(LooksKey);
+
+		if (state.Workers.Remove(WorkerLooks.KeyOf(oldPath), out var look)) {
+			state.Workers[WorkerLooks.KeyOf(newPath)] = look;
+			Host.SaveState(LooksKey, state);
+		}
+	}
+
 
 	private void CopyWorkers(string path) {
 		var copied = new Dictionary<string, string> { ["top"] = Path.GetFileName(path) };
@@ -1016,6 +1235,7 @@ public sealed class WorkersListPanel : PanelLogic {
 		watcher.Renamed += (_, e) => View.DispatcherQueue.TryEnqueue(() => {
 			if (!disposed) {
 				RenameInOrder(e.OldFullPath, e.FullPath);
+				RenameLook(e.OldFullPath, e.FullPath);
 				Fill();
 			}
 		});
@@ -1036,6 +1256,7 @@ public sealed class WorkersListPanel : PanelLogic {
 			var placed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
 			var collapsed = Host.LoadState<WorkerCollapsedState>(CollapsedKey).Paths.ToHashSet(StringComparer.OrdinalIgnoreCase);
+			var looks = Host.LoadState<WorkerLooksState>(LooksKey).Workers;
 
 			// hidden: under a collapsed worker - placed (so it isn't put at
 			// the top), but not shown.
@@ -1059,7 +1280,7 @@ public sealed class WorkersListPanel : PanelLogic {
 						+ (elsewhere > 0 ? $" · {elsewhere} in other versions" : "");
 
 					found.Add(new WorkerListItem(path, Path.GetFileNameWithoutExtension(path), detail, info.Disabled, info.Paused, info.Failed, Toggle, depth,
-						children.Count > 0, folded, Collapse));
+						children.Count > 0, folded, Collapse, looks.GetValueOrDefault(WorkerLooks.KeyOf(path))));
 				}
 
 				foreach (var child in all) {
@@ -1139,6 +1360,13 @@ public sealed class WorkersListPanel : PanelLogic {
 		EnsureSelection();
 		SelectCurrent();
 		ShowMoveButtons();
+
+		// The rows have their containers by then: banner pictures into them.
+		View.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => {
+			if (!disposed) {
+				RefreshBanners();
+			}
+		});
 	}
 
 	// Nothing from this folder picked (the GUI just started, or another

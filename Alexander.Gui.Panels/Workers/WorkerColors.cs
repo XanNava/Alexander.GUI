@@ -17,15 +17,18 @@ public enum WorkerLook {
 // The state colours of the Workers panels - the "workers" section of the
 // GUI's theme.json (View > Edit theme file), followed while the GUI runs:
 //
-//   "workers": { "normal": "#2D2D30", "selected": "#6A3FA0",
+//   "workers": { "normal": "#00000000", "selected": "#6A3FA0",
 //                "paused": "#D97706", "playing": "#0E8A86", "error": "#A0A0A0" }
 //
 // "#RRGGBB" or "#AARRGGBB"; a missing or bad one keeps its default. Text on
-// each is black or white, whichever reads better. One per panel (Dispose
-// it): a watcher left behind would keep an old panels generation loaded.
+// each is black or white, whichever reads better - except on a colour that
+// is (nearly) clear, like "normal" by default: the Workers list's idle rows
+// show the panel's own background through, with the theme's text colour
+// (IsClear). One per panel (Dispose it): a watcher left behind would keep an
+// old panels generation loaded.
 public sealed class WorkerColors : IDisposable {
 	public static readonly IReadOnlyDictionary<WorkerLook, string> Defaults = new Dictionary<WorkerLook, string> {
-		[WorkerLook.Normal] = "#2D2D30",    // dark grey
+		[WorkerLook.Normal] = "#00000000",  // clear (it was dark grey, #2D2D30)
 		[WorkerLook.Selected] = "#6A3FA0",  // purple
 		[WorkerLook.Paused] = "#D97706",    // orange
 		[WorkerLook.Playing] = "#0E8A86",   // teal
@@ -71,6 +74,16 @@ public sealed class WorkerColors : IDisposable {
 		return new SolidColorBrush(colors[look]);
 	}
 
+	// The colour itself (with its alpha).
+	public Windows.UI.Color Color(WorkerLook look) {
+		return colors[look];
+	}
+
+	// Nearly clear: nothing is drawn behind the row, so the panel's own text colour is used on it.
+	public bool IsClear(WorkerLook look) {
+		return colors[look].A < 0x40;
+	}
+
 	// Black on light colours, white on dark ones.
 	public Brush Text(WorkerLook look) {
 		return new SolidColorBrush(IsLight(look) ? Colors.Black : Colors.White);
@@ -79,7 +92,10 @@ public sealed class WorkerColors : IDisposable {
 	// Whether the colour is light enough to want dark text and light-theme
 	// controls on it (a white "error", say).
 	public bool IsLight(WorkerLook look) {
-		var color = colors[look];
+		return IsLight(colors[look]);
+	}
+
+	public static bool IsLight(Windows.UI.Color color) {
 		var luminance = (0.299 * color.R + 0.587 * color.G + 0.114 * color.B) / 255;
 		return luminance > 0.55;
 	}
@@ -134,7 +150,8 @@ public sealed class WorkerColors : IDisposable {
 		}
 	}
 
-	private static Windows.UI.Color? Parse(string? hex) {
+	// "#RRGGBB" / "#AARRGGBB" (the # is optional); null when it isn't one.
+	internal static Windows.UI.Color? Parse(string? hex) {
 		var text = hex?.Trim().TrimStart('#') ?? "";
 
 		if (text.Length is not (6 or 8) || !uint.TryParse(text, System.Globalization.NumberStyles.HexNumber, null, out var value)) {

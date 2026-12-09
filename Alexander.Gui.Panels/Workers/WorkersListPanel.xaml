@@ -79,30 +79,40 @@
          item) sits under its parent, indented (Indent) with a ↳ (DisplayName). -->
     <ListView.ItemTemplate>
       <DataTemplate>
+        <!-- Layers in one cell (Tag="rowbody"): [a banner picture, put first by the logic when the worker
+             has one], the dimming layer over it (BannerShade), the state tint (RowTint, only on a worker
+             with a colour or picture of its own), the pointer's light (Tag="hover", shown by the logic) and
+             the row itself, which gives the cell its size. A plain row is just its RowBackground (clear
+             unless theme.json "workers"."normal" says otherwise) with the state colours. -->
         <Border Background="{Binding RowBackground}" BorderBrush="{Binding RowBorder}" BorderThickness="2"
-                CornerRadius="4" Padding="2,1,4,1" Margin="{Binding Indent}">
-          <Grid ColumnSpacing="2">
-            <Grid.ColumnDefinitions>
-              <ColumnDefinition Width="22" />
-              <ColumnDefinition Width="Auto" />
-              <ColumnDefinition Width="*" />
-              <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-            <!-- On a worker with sub-workers: show or hide them (ToggleCollapse). -->
-            <Button Command="{Binding ToggleCollapse}" Content="{Binding CollapseGlyph}" ToolTipService.ToolTip="{Binding CollapseTip}"
-                    Visibility="{Binding CollapseVisibility}" Foreground="{Binding RowForeground}"
-                    FontSize="17" Padding="0,0,0,2" Width="22" Height="26" MinWidth="0" MinHeight="0"
-                    VerticalAlignment="Center" Background="Transparent" BorderThickness="0" />
-            <Button Grid.Column="1" Command="{Binding Toggle}" Content="{Binding EyeGlyph}" ToolTipService.ToolTip="{Binding EyeTip}"
-                    Foreground="{Binding RowForeground}"
-                    FontFamily="Segoe MDL2 Assets" FontSize="12" Padding="5,2,5,2" MinWidth="0" MinHeight="0"
-                    VerticalAlignment="Center" Background="Transparent" BorderThickness="0" />
-            <StackPanel Grid.Column="2" Margin="4,0,0,0" Opacity="{Binding NameOpacity}">
-              <TextBlock Text="{Binding DisplayName}" Foreground="{Binding RowForeground}" TextTrimming="CharacterEllipsis" />
-              <TextBlock Text="{Binding Detail}" Foreground="{Binding RowForeground}" FontSize="11" Opacity="0.7" TextTrimming="CharacterEllipsis" />
-            </StackPanel>
-            <TextBlock Grid.Column="3" Text="{Binding Indicator}" Visibility="{Binding IndicatorVisibility}"
-                       Foreground="{Binding RowForeground}" FontSize="13" VerticalAlignment="Center" />
+                CornerRadius="4" Margin="{Binding Indent}">
+          <Grid Tag="rowbody">
+            <Border Background="{Binding BannerShade}" CornerRadius="2" IsHitTestVisible="False" />
+            <Border Background="{Binding RowTint}" CornerRadius="2" IsHitTestVisible="False" />
+            <Border Tag="hover" Background="{Binding HoverFill}" CornerRadius="2" Opacity="0" IsHitTestVisible="False" />
+            <Grid ColumnSpacing="2" Padding="2,1,4,1">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="22" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+              </Grid.ColumnDefinitions>
+              <!-- On a worker with sub-workers: show or hide them (ToggleCollapse). -->
+              <Button Command="{Binding ToggleCollapse}" Content="{Binding CollapseGlyph}" ToolTipService.ToolTip="{Binding CollapseTip}"
+                      Visibility="{Binding CollapseVisibility}" Foreground="{Binding RowForeground}"
+                      FontSize="17" Padding="0,0,0,2" Width="22" Height="26" MinWidth="0" MinHeight="0"
+                      VerticalAlignment="Center" Background="Transparent" BorderThickness="0" />
+              <Button Grid.Column="1" Command="{Binding Toggle}" Content="{Binding EyeGlyph}" ToolTipService.ToolTip="{Binding EyeTip}"
+                      Foreground="{Binding RowForeground}"
+                      FontFamily="Segoe MDL2 Assets" FontSize="12" Padding="5,2,5,2" MinWidth="0" MinHeight="0"
+                      VerticalAlignment="Center" Background="Transparent" BorderThickness="0" />
+              <StackPanel Grid.Column="2" Margin="4,0,0,0" Opacity="{Binding NameOpacity}">
+                <TextBlock Text="{Binding DisplayName}" Foreground="{Binding RowForeground}" TextTrimming="CharacterEllipsis" />
+                <TextBlock Text="{Binding Detail}" Foreground="{Binding RowForeground}" FontSize="11" Opacity="0.7" TextTrimming="CharacterEllipsis" />
+              </StackPanel>
+              <TextBlock Grid.Column="3" Text="{Binding Indicator}" Visibility="{Binding IndicatorVisibility}"
+                         Foreground="{Binding RowForeground}" FontSize="13" VerticalAlignment="Center" />
+            </Grid>
           </Grid>
         </Border>
       </DataTemplate>
