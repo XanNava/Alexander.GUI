@@ -88,7 +88,7 @@ function selectBar() {
 	const count = app.select.size;
 
 	selBar.replaceChildren(
-		h('span', { class: 'grow', text: count ? `${count} selected` : 'Open a project and tick the workers to share' }),
+		h('span', { class: 'grow', text: count ? `${count} selected` : 'Tick the workers to share (open a project first)' }),
 		h('button', { class: 'btn', type: 'button', onclick: selectStop }, 'Cancel'),
 		h('button', { class: 'btn primary', type: 'button', disabled: count === 0, onclick: () => shareSheet().catch(error => toast(error.message, true)) }, 'Share…'));
 
