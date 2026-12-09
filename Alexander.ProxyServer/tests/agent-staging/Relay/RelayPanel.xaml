@@ -1,7 +1,7 @@
 <!--
   Relay - visuals. Saved changes show at once in the running GUI.
-  The logic (RelayPanel.cs) finds parts by x:Name: Summary (one line of how things stand), Power, CheckNow, CopyCode and
-  NewSecret (the buttons), and Sections (a card for each server, filled in by the logic). The agent's own log is in the
+  The logic (RelayPanel.cs) finds parts by x:Name: Summary (one line of how things stand), Power, CheckNow, CopyCode,
+  CopyWidget and NewSecret (the buttons), and Sections (a card for each server, filled in by the logic). The agent's own log is in the
   panel's output pane (the list button in the tab bar).
 -->
 <ScrollViewer xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -19,6 +19,7 @@
       <Button x:Name="Power" Content="Turn on" Height="30" MinHeight="0" Padding="12,0" />
       <Button x:Name="CheckNow" Content="Check now" Height="30" MinHeight="0" Padding="12,0" />
       <Button x:Name="CopyCode" Content="Copy pairing code" Height="30" MinHeight="0" Padding="12,0" />
+      <Button x:Name="CopyWidget" Content="Copy widget code" Height="30" MinHeight="0" Padding="12,0" />
       <Button x:Name="NewSecret" Content="New signing secret" Height="30" MinHeight="0" Padding="12,0" />
     </StackPanel>
 

@@ -21,6 +21,11 @@ internal sealed class RelayTargetConfig {
 	public string AdminKey { get; set; } = "";
 	public string PhoneKeyId { get; set; } = "";
 	public string PhoneKey { get; set; } = "";
+
+	// The home-screen widget's key: scope "read" only, so the widget can look at the state but never send a command (it is also what
+	// makes it a separate key: revoking it stops the widget and leaves the phone paired). Empty until a deploy has made one.
+	public string WidgetKeyId { get; set; } = "";
+	public string WidgetKey { get; set; } = "";
 }
 
 // %AppData%\Alexander\Gui\relay\targets.json
@@ -136,6 +141,24 @@ internal sealed partial class RelayStore(string folder) {
 					continue;
 				}
 
+				// A widget key for a server that is already here ({"version":1,"name","widgetKeyId","widgetKey"}: what Deploy-Aws.ps1 -Update leaves,
+				// because it adds a key to the running relay without making the others again).
+				if (Text("agentKey").Length == 0 && Text("phoneKey").Length == 0 && Text("widgetKey").Length > 0) {
+					var current = Load();
+
+					if (!ValidName(name) || current.Targets.FirstOrDefault(item => item.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) is not { } known) {
+						done.Add($"{Path.GetFileName(file)}: a widget key for a server this PC doesn't have, left alone");
+						continue;
+					}
+
+					known.WidgetKeyId = Text("widgetKeyId");
+					known.WidgetKey = Text("widgetKey");
+					Save(current);
+					File.Delete(file);
+					done.Add($"{name}: widget key added");
+					continue;
+				}
+
 				if (!ValidName(name) || url is null || Text("agentKey").Length == 0 || Text("phoneKey").Length == 0) {
 					done.Add($"{Path.GetFileName(file)}: not a usable target (name, https address, agentKey and phoneKey are needed), left alone");
 					continue;
@@ -152,6 +175,12 @@ internal sealed partial class RelayStore(string folder) {
 				target.AdminKey = Text("adminKey");
 				target.PhoneKeyId = Text("phoneKeyId");
 				target.PhoneKey = Text("phoneKey");
+
+				// Optional: a server deployed before the widget existed has none (and keeps the one it had if this file has none).
+				if (Text("widgetKey").Length > 0) {
+					target.WidgetKeyId = Text("widgetKeyId");
+					target.WidgetKey = Text("widgetKey");
+				}
 
 				if (existing is null) {
 					config.Targets.Add(target);

@@ -40,6 +40,7 @@ public sealed class RelayPanel : PanelLogic {
 
 		Part<Button>("CheckNow").Click += async (_, _) => await CheckAsync();
 		Part<Button>("CopyCode").Click += (_, _) => CopyCode();
+		Part<Button>("CopyWidget").Click += (_, _) => CopyWidgetCode();
 		Part<Button>("NewSecret").Click += async (_, _) => await NewSecretAsync();
 
 		timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
@@ -283,6 +284,30 @@ public sealed class RelayPanel : PanelLogic {
 			package.SetText(code);
 			Clipboard.SetContent(package);
 			Host.Report("Pairing code copied. It holds the phone keys and the signing secret: paste it into the phone app, then clear the clipboard.", isError: false);
+		}
+		catch (Exception exception) when (exception is InvalidOperationException or System.Runtime.InteropServices.COMException) {
+			Host.Report("Couldn't reach the clipboard.", isError: true);
+		}
+	}
+
+	// The home-screen widget's code: the same idea as the pairing code, but it holds only read-only keys (no signing secret), so the widget can look and never send.
+	private void CopyWidgetCode() {
+		if (RelayAgent.Current is not { } agent) {
+			return;
+		}
+
+		var code = agent.WidgetPairingText(out var why);
+
+		if (code is null) {
+			Host.Report($"No widget code: {why}.", isError: true);
+			return;
+		}
+
+		try {
+			var package = new DataPackage();
+			package.SetText(code);
+			Clipboard.SetContent(package);
+			Host.Report("Widget code copied. It holds a read-only key: paste it into the widget app on the phone, then clear the clipboard.", isError: false);
 		}
 		catch (Exception exception) when (exception is InvalidOperationException or System.Runtime.InteropServices.COMException) {
 			Host.Report("Couldn't reach the clipboard.", isError: true);
