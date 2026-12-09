@@ -1,0 +1,150 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+	android:id="@+id/root"
+	android:layout_width="match_parent"
+	android:layout_height="match_parent"
+	android:orientation="vertical"
+	android:padding="14dp"
+	android:background="@drawable/widget_bg">
+
+	<LinearLayout
+		android:layout_width="match_parent"
+		android:layout_height="wrap_content"
+		android:orientation="horizontal"
+		android:gravity="center_vertical">
+
+		<TextView
+			android:id="@+id/dot"
+			android:layout_width="wrap_content"
+			android:layout_height="wrap_content"
+			android:text="&#9679;"
+			android:textColor="#FF9CA3AF"
+			android:textSize="16sp" />
+
+		<TextView
+			android:id="@+id/status"
+			android:layout_width="0dp"
+			android:layout_height="wrap_content"
+			android:layout_weight="1"
+			android:paddingStart="6dp"
+			android:text="Alexander"
+			android:textColor="#FFFFFFFF"
+			android:textSize="16sp"
+			android:textStyle="bold"
+			android:maxLines="1"
+			android:ellipsize="end" />
+
+		<ImageView
+			android:id="@+id/refresh"
+			android:layout_width="32dp"
+			android:layout_height="32dp"
+			android:padding="5dp"
+			android:src="@drawable/ic_refresh"
+			android:contentDescription="@string/refresh" />
+	</LinearLayout>
+
+	<TextView
+		android:id="@+id/detail"
+		android:layout_width="match_parent"
+		android:layout_height="wrap_content"
+		android:paddingStart="22dp"
+		android:text=""
+		android:textColor="#FFC9D1D9"
+		android:textSize="12sp"
+		android:maxLines="1"
+		android:ellipsize="end" />
+
+	<LinearLayout
+		android:layout_width="match_parent"
+		android:layout_height="0dp"
+		android:layout_weight="1"
+		android:orientation="horizontal"
+		android:gravity="center">
+
+		<LinearLayout
+			android:layout_width="0dp"
+			android:layout_height="wrap_content"
+			android:layout_weight="1"
+			android:orientation="vertical"
+			android:gravity="center_horizontal">
+			<TextView
+				android:id="@+id/n_running"
+				android:layout_width="wrap_content"
+				android:layout_height="wrap_content"
+				android:text="-"
+				android:textColor="#FFFFFFFF"
+				android:textSize="30sp"
+				android:textStyle="bold" />
+			<TextView
+				android:layout_width="wrap_content"
+				android:layout_height="wrap_content"
+				android:text="running"
+				android:textColor="#FF9CA3AF"
+				android:textSize="12sp" />
+		</LinearLayout>
+
+		<LinearLayout
+			android:layout_width="0dp"
+			android:layout_height="wrap_content"
+			android:layout_weight="1"
+			android:orientation="vertical"
+			android:gravity="center_horizontal">
+			<TextView
+				android:id="@+id/n_waiting"
+				android:layout_width="wrap_content"
+				android:layout_height="wrap_content"
+				android:text="-"
+				android:textColor="#FFFFFFFF"
+				android:textSize="30sp"
+				android:textStyle="bold" />
+			<TextView
+				android:layout_width="wrap_content"
+				android:layout_height="wrap_content"
+				android:text="waiting for you"
+				android:textColor="#FF9CA3AF"
+				android:textSize="12sp" />
+		</LinearLayout>
+
+		<LinearLayout
+			android:layout_width="0dp"
+			android:layout_height="wrap_content"
+			android:layout_weight="1"
+			android:orientation="vertical"
+			android:gravity="center_horizontal">
+			<TextView
+				android:id="@+id/n_failed"
+				android:layout_width="wrap_content"
+				android:layout_height="wrap_content"
+				android:text="-"
+				android:textColor="#FFFFFFFF"
+				android:textSize="30sp"
+				android:textStyle="bold" />
+			<TextView
+				android:layout_width="wrap_content"
+				android:layout_height="wrap_content"
+				android:text="failed"
+				android:textColor="#FF9CA3AF"
+				android:textSize="12sp" />
+		</LinearLayout>
+	</LinearLayout>
+
+	<TextView
+		android:id="@+id/names"
+		android:layout_width="match_parent"
+		android:layout_height="wrap_content"
+		android:text=""
+		android:textColor="#FFE6EDF3"
+		android:textSize="13sp"
+		android:maxLines="1"
+		android:ellipsize="end" />
+
+	<TextView
+		android:id="@+id/footer"
+		android:layout_width="match_parent"
+		android:layout_height="wrap_content"
+		android:text=""
+		android:textColor="#FF9CA3AF"
+		android:textSize="11sp"
+		android:maxLines="1"
+		android:ellipsize="end" />
+</LinearLayout>

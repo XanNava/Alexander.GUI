@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="app_name">Alexander widget</string>
+	<string name="widget_small">Alexander (small)</string>
+	<string name="widget_medium">Alexander (medium)</string>
+	<string name="widget_small_description">Whether the PC is online, and how many workers are running or waiting for you.</string>
+	<string name="widget_medium_description">The PC\'s state, running workers, workers waiting for your answer, and which relay answered.</string>
+	<string name="refresh">Refresh</string>
+</resources>
