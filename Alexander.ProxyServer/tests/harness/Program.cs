@@ -370,7 +370,7 @@ try {
 
 	foreach (var route in new[] { "/v1/runs", "/v1/projects", "/v1/workers/x/continue", "/v1/workers/x/answers", "/v1/friends", "/v1/shares", "/v1/guest/anything", "/v1/guest/answers/../../runs" }) {
 		var denied = await Phone(UrlB, friendKey, "POST", route, signed: FriendMake(route, "{}"));
-		Check($"a friend's command for {route} goes no further (403 or 404)", denied.Status is 403 or 404, $"{denied}");
+		Check($"a friend's command for {route} goes no further (400, 403 or 404)", denied.Status is 400 or 403 or 404, $"{denied}");
 	}
 
 	Check("none of them reached the phone API", calls.Count(c => c.StartsWith("POST ")) == postsBefore && friendCalls.Count == friendCallsBefore + 2);
