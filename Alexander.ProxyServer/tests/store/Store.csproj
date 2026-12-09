@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Tests for the relay's stores (Storage\, Relay\, Metering\): the in-memory ones and the shared ones, which run over a fake
+    table here and, with ALX_TEST_TABLE set, over a real DynamoDB table. Compiles the relay's own source files, so what is
+    tested is what ships. Run:  dotnet run --project tests\store -c Release
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>StoreTests</RootNamespace>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <DefineConstants>$(DefineConstants);DYNAMO_STORE</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\Storage\*.cs" LinkBase="Relay\Storage" />
+    <Compile Include="..\..\Relay\*.cs" LinkBase="Relay\Relay" />
+    <Compile Include="..\..\Metering\UsageMeter.cs" LinkBase="Relay\Metering" />
+    <Compile Include="..\..\RelayOptions.cs" LinkBase="Relay" />
+    <PackageReference Include="AWSSDK.DynamoDBv2" Version="4.*" />
+  </ItemGroup>
+
+</Project>
