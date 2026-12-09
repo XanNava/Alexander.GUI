@@ -348,6 +348,84 @@ async Task<bool> Fails(Func<Task> work) {
 	try { await work(); return false; } catch (IOException) { return true; }
 }
 
+// --- friends: the guest book --------------------------------------------------------------------------------------------------
+async Task Guests(string label, Func<Func<string, bool>?, IGuestBook> make, Func<Func<string, bool>?, IGuestBook>? makeOther) {
+	Console.WriteLine($"\n== {label}: friends ==");
+	var hash = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+	var book = make(id => id == "taken1");
+	var at = DateTimeOffset.UtcNow;
+
+	await book.SetKeysAsync([
+		new GuestKey("dave1a", "Dave", hash, null),
+		new GuestKey("dave1a", "Dave again", hash, null),
+		new GuestKey("BAD!", "bad id", hash, null),
+		new GuestKey("short1", "short hash", "abc", null),
+		new GuestKey("taken1", "an id the relay already uses", hash, null),
+		new GuestKey("erin2b", "Erin\u0007\n(laptop)", hash, at.AddDays(30))
+	]);
+
+	Check("only usable keys are kept: no repeat, no bad id, no short hash, no id the relay's own keys use", book.Keys.Select(key => key.Id).SequenceEqual(["dave1a", "erin2b"]), string.Join(",", book.Keys.Select(key => key.Id)));
+	Check("a label is cleaned too", book.Keys.First(key => key.Id == "erin2b").Label == "Erin (laptop)", book.Keys.First(key => key.Id == "erin2b").Label);
+	Check("a change of the list raises the stamp", book.KeysStamp > 0);
+
+	Console.WriteLine(" the name a friend gives");
+	Check("a plain name is kept", (await book.SetNameAsync("dave1a", "  Dave   Jones ", at)) is ("Dave Jones", null));
+	Check("control, format and bidi characters are dropped", (await book.SetNameAsync("erin2b", "Er‮in​\u0000\r\n", at)) is ("Erin", null));
+	Check("markup is not removed (pages and panels escape it) but is cut at 24 characters", (await book.SetNameAsync("erin2b", "<img src=x onerror=alert(1)> and more and more", at)) is (var markup, null) && markup!.Length == 24 && markup.StartsWith("<img", StringComparison.Ordinal), "");
+	Check("an emoji is not cut in two", (await book.SetNameAsync("erin2b", string.Concat(Enumerable.Repeat("\U0001F600", 40)), at)).Name is { } emoji && new System.Globalization.StringInfo(emoji).LengthInTextElements == 24 && !emoji.Any(char.IsLowSurrogate) == false);
+	Check("nothing left after cleaning is refused", (await book.SetNameAsync("dave1a", "​ \n\t", at)) is (null, "give a name"));
+	Check("a key that isn't there is refused", (await book.SetNameAsync("nobody", "X", at)) is (null, "unknown key"));
+	Check("the same name again is no change", (await book.SetNameAsync("dave1a", "Dave Jones", at)) is ("Dave Jones", null));
+
+	var limited = 0;
+
+	for (var i = 0; i < 12; i++) {
+		if ((await book.SetNameAsync("dave1a", "Dave " + i, at.AddMinutes(i))).Name is null) {
+			limited++;
+		}
+	}
+
+	Check("name changes are limited (5 an hour: the first two above and three more, then refused)", limited >= 6 && limited <= 9, limited.ToString());
+	Check("an hour later it takes names again", (await book.SetNameAsync("dave1a", "Dave later", at.AddHours(2))).Name == "Dave later");
+	Check("another friend's allowance is their own", (await book.SetNameAsync("erin2b", "Erin again", at.AddHours(2))).Name == "Erin again");
+
+	Console.WriteLine(" who came when");
+	await book.SeenAsync("dave1a", at.AddHours(3));
+	await book.SeenAsync("dave1a", at.AddHours(4));
+	await book.SeenAsync("nobody", at.AddHours(4));
+	var profile = await book.ProfileAsync("dave1a");
+	Check("a friend's profile has the name, first and last visit and the number of visits", profile is { Name: "Dave later", Visits: 2 } && profile.FirstSeen is not null && profile.LastSeen >= profile.FirstSeen, profile?.ToString());
+	Check("somebody who isn't a friend has no profile and none is made", await book.ProfileAsync("nobody") is null && (await book.ProfilesAsync()).Count == 2);
+
+	if (makeOther is not null) {
+		var other = makeOther(id => id == "taken1");
+		Check("another instance has no list until it looks", other.Keys.Count == 0);
+		await other.SyncAsync(DateTimeOffset.UtcNow);
+		Check("it takes the list from the shared store", other.Keys.Select(key => key.Id).SequenceEqual(["dave1a", "erin2b"]));
+		Check("it sees the name set on the first instance", (await other.ProfileAsync("dave1a"))?.Name == "Dave later");
+		await other.SeenAsync("erin2b", DateTimeOffset.UtcNow);
+		Check("and the first instance sees a visit that happened on the other", (await book.ProfileAsync("erin2b"))?.Visits == 1);
+
+		await book.SetKeysAsync([new GuestKey("erin2b", "Erin", hash, null)]);
+		await other.SyncAsync(DateTimeOffset.UtcNow);
+		Check("a key taken out of the list is gone on the other instance too", other.Keys.Select(key => key.Id).SequenceEqual(["erin2b"]));
+		Check("and its profile with it (a friend added again later starts clean)", (await book.ProfileAsync("dave1a")) is null);
+		await book.SetKeysAsync([new GuestKey("erin2b", "Erin", hash, null), new GuestKey("dave1a", "Dave", hash, null)]);
+		Check("a friend added again has no name yet", (await book.ProfileAsync("dave1a"))?.Name == "" && (await book.ProfileAsync("dave1a"))?.Visits == 0);
+	}
+	else {
+		await book.SetKeysAsync([new GuestKey("erin2b", "Erin", hash, null)]);
+		Check("a key taken out of the list takes its profile with it", await book.ProfileAsync("dave1a") is null && book.Keys.Count == 1);
+		await book.SetKeysAsync([new GuestKey("erin2b", "Erin", hash, null), new GuestKey("dave1a", "Dave", hash, null)]);
+		Check("a friend added again has no name yet", (await book.ProfileAsync("dave1a"))?.Name == "" && (await book.ProfileAsync("dave1a"))?.Visits == 0);
+	}
+
+	if (make(null) is { } fresh && makeOther is not null) {
+		await fresh.SyncAsync(DateTimeOffset.UtcNow);
+		Check("an instance that starts later begins with the list", fresh.Keys.Count == 2);
+	}
+}
+
 // --- run ---------------------------------------------------------------------------------------------------------------------
 await Contract("in-memory stores", options => Task.FromResult(InMemory(options)), real: false);
 await Contract("shared stores over a fake table (one instance)", options => Task.FromResult(OverTable(new MemoryTable(), options)), real: false);
