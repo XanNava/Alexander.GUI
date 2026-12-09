@@ -203,6 +203,12 @@ public sealed class WorkersListPanel : PanelLogic {
 	private int frame;
 	private WorkerColors? colors;
 
+	// What the rows did (the debug snapshot shows these): containers the list made or reused, those whose template
+	// was found, those that had to wait for it to load.
+	private int rowsPrepared;
+	private int rowsFound;
+	private int rowsWaited;
+
 	protected override void OnAttached() {
 		// Row colours by state, from theme.json - repainted when it's saved.
 		colors = new WorkerColors(View.DispatcherQueue);
@@ -218,6 +224,14 @@ public sealed class WorkersListPanel : PanelLogic {
 
 		// Idle rows are clear and their text follows the theme: repaint when it changes.
 		Host.ThemeChanged += () => PaintAll(force: true);
+
+		// Rows made while the panel was disabled (its loading cover) stay in the list's disabled look until the
+		// pointer visits them: when input is back every row is told its state again.
+		Host.Input.BlockedChanged += () => {
+			if (!Host.Input.IsBlocked) {
+				View.DispatcherQueue.TryEnqueue(RefreshRowStates);
+			}
+		};
 
 		var list = Part<ListView>("WorkerList");
 		list.ItemsSource = workers;
@@ -904,11 +918,14 @@ public sealed class WorkersListPanel : PanelLogic {
 			return;
 		}
 
+		rowsPrepared++;
 		HookHover(container);
 
 		if (WorkerRowVisuals.FindTagged(container, "rowbody") is not Grid body) {
 			// The template isn't built yet (a new row): once it has loaded.
 			if (item is not null) {
+				rowsWaited++;
+
 				void Loaded(object sender, RoutedEventArgs e) {
 					container.Loaded -= Loaded;
 					ApplyRow(container, container.Content as WorkerListItem ?? item);
@@ -920,6 +937,7 @@ public sealed class WorkersListPanel : PanelLogic {
 			return;
 		}
 
+		rowsFound++;
 		var banner = body.Children.OfType<BannerView>().FirstOrDefault();
 
 		if (banner is null) {
@@ -936,6 +954,23 @@ public sealed class WorkersListPanel : PanelLogic {
 		if (item is not null) {
 			item.BannerStatus = banner.Status;
 		}
+	}
+
+	// Every row there is now is told its state again (Normal / Selected), then gets its banner.
+	private void RefreshRowStates() {
+		if (disposed || Host.Input.IsBlocked) {
+			return;
+		}
+
+		var list = Part<ListView>("WorkerList");
+
+		foreach (var item in workers) {
+			if (list.ContainerFromItem(item) is ListViewItem container) {
+				VisualStateManager.GoToState(container, container.IsSelected ? "Selected" : "Normal", false);
+			}
+		}
+
+		RefreshBanners();
 	}
 
 	// Every row there is now gets its banner (after a look changed; rows made later come through ContainerContentChanging).
