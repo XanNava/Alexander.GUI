@@ -11,13 +11,19 @@ namespace Alexander.ProxyServer;
 //   read     the phone: look at the state and at a command's answer
 //   command  the phone: queue a command (the PC checks its signature before it does anything)
 //   admin    the PC again: the request log, the list of keys
+//   guest    a friend of the owner's (keys the PC registers at run time, see Storage\Guests.cs): its OWN state channel ("share-<id>"), its own name,
+//            and signed commands under /v1/guest/ only - nothing else. Never combined with another scope.
 public static class Scopes {
 	public const string Agent = "agent";
 	public const string Read = "read";
 	public const string Command = "command";
 	public const string Admin = "admin";
+	public const string Guest = "guest";
 
-	public static readonly string[] All = [Agent, Read, Command, Admin];
+	public static readonly string[] All = [Agent, Read, Command, Admin, Guest];
+
+	// A key that is a friend's and nothing more.
+	public static bool IsGuestOnly(this Principal who) => who.Has(Guest) && !who.Has(Agent) && !who.Has(Read) && !who.Has(Command) && !who.Has(Admin);
 }
 
 // A key as the relay knows it: never the key itself, only its SHA-256.
@@ -36,6 +42,7 @@ public sealed class ApiKeys {
 	private static readonly byte[] Nothing = SHA256.HashData("no such key"u8);
 
 	private readonly Dictionary<string, KeyRecord> byId = new(StringComparer.Ordinal);
+	private volatile Dictionary<string, KeyRecord> guests = new(StringComparer.Ordinal);
 	private volatile ConcurrentDictionary<string, byte> revoked = new(StringComparer.Ordinal);
 	private readonly ConcurrentDictionary<string, DateTimeOffset> lastUsed = new(StringComparer.Ordinal);
 
@@ -94,7 +101,8 @@ public sealed class ApiKeys {
 			return null;
 		}
 
-		var record = byId.GetValueOrDefault(match.Groups[1].Value);
+		// The relay's own keys first; a friend's key never shadows one of them (SetGuests skips an id that is taken).
+		var record = byId.GetValueOrDefault(match.Groups[1].Value) ?? guests.GetValueOrDefault(match.Groups[1].Value);
 
 		// Compare something either way, so an unknown id takes as long as a wrong secret.
 		var wanted = record is null ? Nothing : TryDecode(record.Hash);
@@ -133,8 +141,22 @@ public sealed class ApiKeys {
 		revoked = next;
 	}
 
+	// The friends' keys the PC registered (replacing the list before): each is a key with the one scope `guest`, the hash and the expiry the PC gave.
+	public void SetGuests(IEnumerable<GuestKey> list) {
+		var next = new Dictionary<string, KeyRecord>(StringComparer.Ordinal);
+
+		foreach (var key in list) {
+			if (!byId.ContainsKey(key.Id)) {
+				next[key.Id] = new KeyRecord(key.Id, key.Label, [Scopes.Guest], key.Hash, key.Expires);
+			}
+		}
+
+		// Swapped in whole: a request that checks a key meanwhile sees the old list or the new one, never half of one.
+		guests = next;
+	}
+
 	public IEnumerable<object> List() =>
-		byId.Values.OrderBy(record => record.Id, StringComparer.Ordinal).Select(record => new {
+		byId.Values.Concat(guests.Values).OrderBy(record => record.Id, StringComparer.Ordinal).Select(record => new {
 			id = record.Id,
 			label = record.Label,
 			scopes = record.Scopes,

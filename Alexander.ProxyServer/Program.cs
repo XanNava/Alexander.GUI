@@ -52,7 +52,9 @@ var state = stores.State;
 var commands = stores.Commands;
 var relay = stores.Relay;
 var usageSync = stores.Usage;
+var guestBook = stores.Guests;
 var revokedSeen = 0L;
+var guestsSeen = 0L;
 
 var origins = RelayOptions.List(options.AllowedOrigins).Select(Http.Origin).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
 var peers = RelayOptions.List(options.Peers).Select(Http.Origin).OfType<string>().ToArray();
@@ -127,7 +129,9 @@ app.Use(async (context, next) => {
 		}
 
 		await relay.SyncAsync(start);
+		await guestBook.SyncAsync(start);
 		ApplyRevoked();
+		ApplyGuests();
 
 		var usage = meter.Snapshot();
 		headers["X-Alexander-Limit"] = usage.Level;
@@ -197,6 +201,21 @@ app.UseRouting();
 
 app.MapGet("/relay.json", context => Http.Reply(context, 200, new { relay = true, name = options.Name, version = Version }));
 
+// The page a friend opens (the link the owner gives them is /friend#<code>: the code stays in the fragment, so it never reaches this server or its log).
+// Its script, friend.js, is served with the other files; nothing here knows who is asking.
+app.MapGet("/friend", async context => {
+	var file = webRoot is null ? null : Path.Combine(webRoot, "friend.html");
+
+	if (file is null || !File.Exists(file)) {
+		await Http.NoContent(context, 404);
+		return;
+	}
+
+	context.Response.ContentType = "text/html; charset=utf-8";
+	context.Response.Headers.CacheControl = "no-cache";
+	await context.Response.SendFileAsync(file);
+});
+
 // --- both: where this relay stands ------------------------------------------------------------------------------------
 
 app.MapGet("/v1/status", async context => {
@@ -216,6 +235,13 @@ app.MapGet("/v1/status", async context => {
 	var last = relay.LastAgent;
 	var (pending, taken) = await commands.CountsAsync();
 
+	// A friend sees where the relay stands and its own channel - not the other friends' channels (their ids), nor the queue.
+	var channels = await state.VersionsAsync();
+
+	if (who.IsGuestOnly()) {
+		channels = channels.Where(pair => pair.Key == "share-" + who.Id).ToDictionary(pair => pair.Key, pair => pair.Value);
+	}
+
 	await Http.Reply(context, 200, new {
 		name = options.Name,
 		version = Version,
@@ -229,8 +255,8 @@ app.MapGet("/v1/status", async context => {
 		pollHintMs = relay.PollHintMs(now),
 		// How often the PC looks for commands while nobody is using the app: what a phone's first command may have to wait for.
 		idlePollS = options.IdlePollSeconds,
-		channels = await state.VersionsAsync(),
-		queue = new { pending, taken },
+		channels,
+		queue = who.IsGuestOnly() ? null : new { pending, taken },
 		// Where the relay keeps its state: "memory" (this instance) or "dynamodb" (shared by every instance).
 		store = relay.Shared ? "dynamodb" : "memory"
 	});
@@ -240,7 +266,7 @@ app.MapGet("/v1/status", async context => {
 
 // GET /v1/state/{channel}[?since=<version>&wait=<seconds>] - the newest state; with `since`, only if newer (204 = nothing new).
 app.MapGet("/v1/state/{channel}", async context => {
-	if (await Authorize(context, Scopes.Read, Scopes.Agent, Scopes.Admin) is not { } who) {
+	if (await Authorize(context, Scopes.Read, Scopes.Agent, Scopes.Admin, Scopes.Guest) is not { } who) {
 		return;
 	}
 
@@ -248,6 +274,13 @@ app.MapGet("/v1/state/{channel}", async context => {
 
 	if (!StateRules.ValidName(name)) {
 		await Http.Reply(context, 400, new { error = "bad channel name" });
+		return;
+	}
+
+	// A friend reads one channel: the one the PC fills with what was shared with them. Every other channel (and every other friend's) is not theirs.
+	if (who.IsGuestOnly() && name != "share-" + who.Id) {
+		context.Items["note"] = "not a friend's channel";
+		await Http.Reply(context, 403, new { error = "this key can't read that" });
 		return;
 	}
 
@@ -272,7 +305,7 @@ app.MapGet("/v1/state/{channel}", async context => {
 // --- the phone: commands ------------------------------------------------------------------------------------------------
 
 app.MapPost("/v1/commands", async context => {
-	if (await Authorize(context, Scopes.Command) is not { } who) {
+	if (await Authorize(context, Scopes.Command, Scopes.Guest) is not { } who) {
 		return;
 	}
 
@@ -324,7 +357,21 @@ app.MapPost("/v1/commands", async context => {
 		return;
 	}
 
+	// A friend can queue only what is addressed to the friends' door on the PC (/v1/guest/...). The PC checks the signature (the friend's own
+	// secret) and what was shared before it does anything, but the relay doesn't even carry anything else for them.
+	if (who.IsGuestOnly() && (method != "POST" || !path.StartsWith("/v1/guest/", StringComparison.Ordinal))) {
+		context.Items["note"] = "friend command outside /v1/guest/";
+		await Http.Reply(context, 403, new { error = "this key can't do that" });
+		return;
+	}
+
 	var (command, duplicate, error) = await commands.EnqueueAsync(who.Id, method, path, query, commandBody, nonce, ts, sig, now);
+
+	// A friend who sends something wants the PC's answer soon: that is "someone looking" like a phone (the queue holds at most MaxPerKey commands
+	// per key, and the PC's guest limits refuse what comes too often, so this is no way to keep the PC awake for nothing).
+	if (who.IsGuestOnly() && command is not null) {
+		relay.PhoneSeen(now);
+	}
 
 	if (command is null) {
 		context.Items["note"] = "queue full";
@@ -337,12 +384,14 @@ app.MapPost("/v1/commands", async context => {
 });
 
 app.MapGet("/v1/commands/{id}", async context => {
-	if (await Authorize(context, Scopes.Command, Scopes.Read, Scopes.Admin) is not { } who) {
+	if (await Authorize(context, Scopes.Command, Scopes.Read, Scopes.Admin, Scopes.Guest) is not { } who) {
 		return;
 	}
 
 	NotePhone(who, meter.Now);
 	var wait = Http.Wait(context, options.MaxWaitSeconds);
+
+	// (A key that isn't the admin's reads only the commands it queued itself: GetAsync is given who.Id. That is what keeps one friend out of another's answers.)
 	var status = await commands.GetAsync((string?)context.Request.RouteValues["id"] ?? "", who.Id, who.Has(Scopes.Admin), wait, context.RequestAborted);
 
 	if (status is null) {
@@ -352,6 +401,52 @@ app.MapGet("/v1/commands/{id}", async context => {
 
 	var result = status.ResultJson is { } json ? $",\"status\":{status.HttpStatus},\"result\":{json}" : "";
 	await Http.Raw(context, 200, $"{{\"id\":\"{status.Id}\",\"state\":\"{status.State}\",\"expiresAt\":\"{Http.Iso(status.Expires)}\"{result}}}");
+});
+
+// --- a friend: who am I, and my name ------------------------------------------------------------------------------------
+// (A friend's other doors: GET /v1/state/share-<own id>, GET /v1/status, and POST /v1/commands for /v1/guest/... - see above.)
+
+app.MapGet("/v1/guest/me", async context => {
+	if (await Authorize(context, Scopes.Guest) is not { } who) {
+		return;
+	}
+
+	var profile = await guestBook.ProfileAsync(who.Id);
+	await Http.Reply(context, 200, new { id = who.Id, label = who.Label, name = profile?.Name ?? "", channel = "share-" + who.Id });
+});
+
+// PUT /v1/guest/me  {"name": "Dave"} - free text from a stranger: cleaned (control and format characters out, 24 characters), rate-limited
+// (5 changes an hour), kept as a label for the owner's list. It is never what lets anyone in: the key is.
+app.MapPut("/v1/guest/me", async context => {
+	if (await Authorize(context, Scopes.Guest) is not { } who) {
+		return;
+	}
+
+	string? given = null;
+
+	try {
+		using var document = JsonDocument.Parse(await Http.Body(context, 600) ?? "");
+		given = document.RootElement.TryGetProperty("name", out var named) && named.ValueKind == JsonValueKind.String ? named.GetString() : null;
+	}
+	catch (JsonException) {
+		given = null;
+	}
+
+	var (name, error) = await guestBook.SetNameAsync(who.Id, given ?? "", meter.Now);
+
+	if (name is null) {
+		var tooMany = error is not null && error.StartsWith("too many", StringComparison.Ordinal);
+		context.Items["note"] = "name refused";
+
+		if (tooMany) {
+			context.Response.Headers.RetryAfter = "600";
+		}
+
+		await Http.Reply(context, tooMany ? 429 : 400, new { error });
+		return;
+	}
+
+	await Http.Reply(context, 200, new { name });
 });
 
 // --- the PC: state up, commands down ------------------------------------------------------------------------------------
@@ -479,6 +574,49 @@ app.MapPut("/v1/agent/revoked", async context => {
 	}
 });
 
+// PUT /v1/agent/guests  {"keys": [{"id","label","hash","expires"}]} - the friends' keys (hashes only), replacing the list before. The PC says so every time
+// it connects and whenever a token is made or revoked; a key missing from the list stops working at once (every instance, within a few seconds).
+app.MapPut("/v1/agent/guests", async context => {
+	if (await Authorize(context, Scopes.Agent) is not { } who) {
+		return;
+	}
+
+	relay.AgentSeen(meter.Now);
+
+	try {
+		using var document = JsonDocument.Parse(await Http.Body(context, 30_000) ?? "");
+		var list = new List<GuestKey>();
+
+		if (document.RootElement.TryGetProperty("keys", out var array) && array.ValueKind == JsonValueKind.Array) {
+			foreach (var item in array.EnumerateArray().Take(GuestRules.MaxKeys)) {
+				string Text(string field) => item.ValueKind == JsonValueKind.Object && item.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : "";
+
+				DateTimeOffset? expires = DateTimeOffset.TryParse(Text("expires"), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var when) ? when : null;
+				list.Add(new GuestKey(Text("id"), Text("label"), Text("hash"), expires));
+			}
+		}
+
+		await guestBook.SetKeysAsync(list);
+		ApplyGuests();
+		context.Items["note"] = $"friend keys: {guestBook.Keys.Count}";
+		await Http.Reply(context, 200, new { ok = true, count = guestBook.Keys.Count });
+	}
+	catch (JsonException) {
+		await Http.Reply(context, 400, new { error = "not JSON" });
+	}
+});
+
+// GET /v1/agent/guests - who the friends are as far as the relay knows: the name each told it, when it first and last came, how often.
+app.MapGet("/v1/agent/guests", async context => {
+	if (await Authorize(context, Scopes.Agent) is not { } who) {
+		return;
+	}
+
+	relay.AgentSeen(meter.Now);
+	var profiles = await guestBook.ProfilesAsync();
+	await Http.Reply(context, 200, new { guests = profiles.Select(profile => new { profile.Id, profile.Name, firstSeen = profile.FirstSeen is { } first ? Http.Iso(first) : null, lastSeen = profile.LastSeen is { } last ? Http.Iso(last) : null, profile.Visits }) });
+});
+
 // POST /v1/agent/seed  {"period":"2026-12","requests":..,"bytesOut":..,"cpuSeconds":..,"awakeSeconds":..} - after a restart that lost the counts.
 app.MapPost("/v1/agent/seed", async context => {
 	if (await Authorize(context, Scopes.Agent) is not { } who) {
@@ -578,7 +716,22 @@ async Task<Principal?> Authorize(HttpContext context, params string[] anyOf) {
 		return null;
 	}
 
+	// A friend was here (for the owner's list: name, first and last time). A shared store writes it at most every few seconds per friend.
+	if (who.IsGuestOnly()) {
+		await guestBook.SeenAsync(who.Id, now);
+	}
+
 	return who;
+}
+
+// The friends' keys the PC registered (here or, with a shared store, on another instance): handed to the key check when the list changed.
+void ApplyGuests() {
+	var stamp = guestBook.KeysStamp;
+
+	if (stamp != guestsSeen) {
+		guestsSeen = stamp;
+		keys.SetGuests(guestBook.Keys);
+	}
 }
 
 // The keys the PC said must stop working (here or, with a shared store, on another instance): handed to the key check when the
@@ -636,7 +789,7 @@ bool HandleCors(HttpContext context) {
 
 // What is still answered when the relay is over its limit: where it stands, and what the PC needs to say where to go.
 static bool StillAnswered(string path) =>
-	path is "/relay.json" or "/v1/status" or "/v1/agent/handoff" or "/v1/agent/seed" or "/v1/agent/revoked" or "/v1/logs" or "/v1/keys";
+	path is "/relay.json" or "/v1/status" or "/v1/agent/handoff" or "/v1/agent/seed" or "/v1/agent/revoked" or "/v1/agent/guests" or "/v1/logs" or "/v1/keys";
 
 static string? FindWebRoot(string configured) {
 	if (configured.Length > 0 && Directory.Exists(configured)) {

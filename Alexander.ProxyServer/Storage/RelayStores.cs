@@ -2,13 +2,13 @@ namespace Alexander.ProxyServer;
 
 // What the relay remembers with, chosen by Relay__Store: "memory" (default) or "dynamodb". Everything else in the program talks
 // to these through the interfaces in Contracts.cs.
-public sealed record RelayStores(IStateChannels State, ICommandQueue Commands, IRelayState Relay, SharedUsage? Usage) {
+public sealed record RelayStores(IStateChannels State, ICommandQueue Commands, IRelayState Relay, SharedUsage? Usage, IGuestBook Guests) {
 	// One process, its own memory.
-	public static RelayStores Memory(RelayOptions options) => new(new StateChannels(), new CommandQueue(options), new RelayState(options), null);
+	public static RelayStores Memory(RelayOptions options) => new(new StateChannels(), new CommandQueue(options), new RelayState(options), null, new GuestBook());
 
 	// Every instance over one table.
 	public static RelayStores Shared(IRelayTable table, RelayOptions options, UsageMeter meter, Action<string>? log = null, TimeSpan? pull = null, TimeSpan? push = null) =>
-		new(new SharedStateChannels(table), new SharedCommandQueue(table, options), new SharedRelayState(table, options, pull, push), new SharedUsage(table, meter, log));
+		new(new SharedStateChannels(table), new SharedCommandQueue(table, options), new SharedRelayState(table, options, pull, push), new SharedUsage(table, meter, log), new SharedGuestBook(table, null, pull, push));
 
 	public static RelayStores Create(RelayOptions options, UsageMeter meter, Action<string> log) {
 		switch (options.Store.Trim().ToLowerInvariant()) {
