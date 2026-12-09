@@ -104,7 +104,8 @@ async Task Contract(string label, Func<RelayOptions, Task<Node>> make, bool real
 	Check("a command is queued", c1 is not null && !dup1 && err1 is null);
 	var (c1b, dup1b, _) = await n.Commands.EnqueueAsync("key1", "GET", "/v1/projects", "", "", "nonce-0001", ts, Sig, now);
 	Check("the same nonce from the same key returns the first command", dup1b && c1b?.Id == c1?.Id);
-	var (c2, dup2, _) = await n.Commands.EnqueueAsync("key2", "POST", "/v1/runs", "", "{\"worker\":\"w\"}", "nonce-0001", ts, Sig, now);
+	// (a few milliseconds later: the queue's order is by the millisecond the command was queued)
+	var (c2, dup2, _) = await n.Commands.EnqueueAsync("key2", "POST", "/v1/runs", "", "{\"worker\":\"w\"}", "nonce-0001", ts, Sig, now + TimeSpan.FromMilliseconds(5));
 	Check("the same nonce from another key is a different command", c2 is not null && !dup2 && c2.Id != c1!.Id);
 	Check("every field survives the trip", c2 is { By: "key2", Method: "POST", Path: "/v1/runs", Body: "{\"worker\":\"w\"}", Nonce: "nonce-0001", Sig: Sig } && c2.Ts == ts);
 
