@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<title>Alexander page reader</title>
+	<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+	<h1>Alexander page reader</h1>
+	<p class="muted small">Reads this page once, when you press Preview. Nothing is sent until you press Send, and only the short list of fields shown below leaves the page - to Alexander on this PC.</p>
+
+	<section id="site">
+		<div class="row"><span class="label">This page</span><span id="siteName" class="value">-</span></div>
+		<div id="siteState" class="small"></div>
+		<div class="buttons">
+			<button id="allow" hidden>Allow this site</button>
+			<button id="forget" hidden>Forget this site</button>
+		</div>
+	</section>
+
+	<section id="reader" hidden>
+		<label for="profile" class="label">What is this page?</label>
+		<select id="profile">
+			<option value="umpqua">Umpqua Bank (balances, recent transactions)</option>
+			<option value="electricity">Electricity (amount due, usage)</option>
+			<option value="water">Water (amount due, usage)</option>
+			<option value="garbage">Garbage (pickup day)</option>
+			<option value="comcast">Comcast / Xfinity outage page</option>
+		</select>
+		<div class="buttons">
+			<button id="preview">Preview</button>
+			<button id="send" disabled class="primary">Send to Alexander</button>
+		</div>
+		<pre id="result" class="result" hidden></pre>
+		<div id="message" class="small" role="status"></div>
+	</section>
+
+	<details id="settings">
+		<summary>Alexander connection</summary>
+		<div class="small muted">In Alexander: Services, Umpqua Bank tab, "Make extension token" (it is copied for you). Paste it here once. It is kept only in this browser profile and only ever goes to 127.0.0.1.</div>
+		<input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="alx_...">
+		<div class="buttons">
+			<button id="saveToken">Save token</button>
+			<button id="testToken">Test</button>
+			<button id="forgetToken">Forget token</button>
+		</div>
+		<div id="connection" class="small" role="status"></div>
+		<div class="label">Sites you allowed</div>
+		<ul id="sites" class="small"></ul>
+	</details>
+
+	<script src="filter.js"></script>
+	<script src="reader.js"></script>
+	<script src="popup.js"></script>
+</body>
+</html>
