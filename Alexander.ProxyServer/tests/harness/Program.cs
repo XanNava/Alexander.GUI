@@ -76,12 +76,13 @@ string UrlA = $"http://127.0.0.1:{PortA}", UrlB = $"http://127.0.0.1:{PortB}";
 
 var agentA = NewKey("A agent", "agent"); var adminA = NewKey("A admin", "admin"); var phoneA = NewKey("A phone", "read", "command");
 var agentB = NewKey("B agent", "agent"); var adminB = NewKey("B admin", "admin"); var phoneB = NewKey("B phone", "read", "command");
+var widgetA = NewKey("A widget", "read"); var widgetB = NewKey("B widget", "read");
 
 string KeysJson(params (string Id, string Key, string Hash, string[] Scopes, string Label)[] keys) =>
 	JsonSerializer.Serialize(keys.Select(k => new { id = k.Id, label = k.Label, scopes = k.Scopes, hash = k.Hash }));
 
-var procA = Launch(PortA, KeysJson(agentA, adminA, phoneA), "A", 300, UrlB);
-var procB = Launch(PortB, KeysJson(agentB, adminB, phoneB), "B", 100000, UrlA);
+var procA = Launch(PortA, KeysJson(agentA, adminA, phoneA, widgetA), "A", 300, UrlB);
+var procB = Launch(PortB, KeysJson(agentB, adminB, phoneB, widgetB), "B", 100000, UrlA);
 
 try {
 	Check("both relays start", await WaitFor(async () => await Healthy(PortA) && await Healthy(PortB), 20));
@@ -96,14 +97,15 @@ try {
 	store.Save(new RelayConfigFile {
 		Enabled = false,
 		Targets = [
-			new RelayTargetConfig { Name = "relay-a", Kind = "ibm", Url = UrlA, AgentKeyId = agentA.Id, AgentKey = P(agentA.Key), AdminKeyId = adminA.Id, AdminKey = P(adminA.Key), PhoneKeyId = phoneA.Id, PhoneKey = P(phoneA.Key) },
-			new RelayTargetConfig { Name = "relay-b", Kind = "azure", Url = UrlB, AgentKeyId = agentB.Id, AgentKey = P(agentB.Key), AdminKeyId = adminB.Id, AdminKey = P(adminB.Key), PhoneKeyId = phoneB.Id, PhoneKey = P(phoneB.Key) }
+			new RelayTargetConfig { Name = "relay-a", Kind = "ibm", Url = UrlA, AgentKeyId = agentA.Id, AgentKey = P(agentA.Key), AdminKeyId = adminA.Id, AdminKey = P(adminA.Key), PhoneKeyId = phoneA.Id, PhoneKey = P(phoneA.Key), WidgetKeyId = widgetA.Id, WidgetKey = P(widgetA.Key) },
+			new RelayTargetConfig { Name = "relay-b", Kind = "azure", Url = UrlB, AgentKeyId = agentB.Id, AgentKey = P(agentB.Key), AdminKeyId = adminB.Id, AdminKey = P(adminB.Key), PhoneKeyId = phoneB.Id, PhoneKey = P(phoneB.Key), WidgetKeyId = widgetB.Id, WidgetKey = P(widgetB.Key) }
 		]
 	});
 
 	// --- the fake phone API behind the agent -------------------------------------------------------------------------------
 	var calls = new ConcurrentQueue<string>();
 	var projectsJson = "{\"projects\":[{\"id\":\"p1\",\"name\":\"One\",\"workers\":2}]}";
+	var widgetJson = "{\"projects\":1,\"workers\":2,\"running\":1,\"waiting\":0,\"failed\":0,\"runningNames\":[\"Build\"],\"waitingNames\":[]}";
 
 	Task<(int, string)> Fake(string method, string path, string query, string body, string who, bool stepUp, CancellationToken token) {
 		calls.Enqueue($"{method} {path} {who}");
@@ -111,6 +113,7 @@ try {
 			("GET", "/v1/projects") => (200, projectsJson),
 			("GET", "/v1/runs") => (200, "{\"running\":[],\"recent\":[]}"),
 			("GET", "/v1/usage") => (200, "{\"capPercent\":80}"),
+			("GET", "/v1/widget") => (200, widgetJson),
 			("GET", var p) when p.StartsWith("/v1/projects/") => (200, "{\"workers\":[{\"id\":\"w1\",\"name\":\"Build\"}]}"),
 			("POST", "/v1/runs") => (202, "{\"started\":true,\"echo\":" + JsonSerializer.Serialize(body) + "}"),
 			_ => (404, "{\"error\":\"not found\"}")
@@ -190,6 +193,42 @@ try {
 		return (await Get(UrlA, "/v1/state/projects", phoneA.Key)).Body.Contains("\"name\":\"Two\"");
 	}, 25);
 	Check("while a phone looks, a changed list reaches the relay within seconds", arrived);
+
+	// --- the widget channel ----------------------------------------------------------------------------------------------
+	Console.WriteLine("\n== the home-screen widget: a channel the agent pushes, a key that can only look ==");
+	Check("the agent pushed the widget channel", await WaitFor(async () => (await StatusOf(UrlA, phoneA.Key))?["channels"] is JsonObject c && c.ContainsKey("widget"), 15));
+	var widgetState = await Get(UrlA, "/v1/state/widget", widgetA.Key);
+	Check("the widget key reads it (running 1, a worker name)", widgetState.Status == 200 && widgetState.Body.Contains("\"running\":1") && widgetState.Body.Contains("Build"), widgetState.Body);
+	Check("the widget key reads the status too", (await Get(UrlA, "/v1/status", widgetA.Key)).Status == 200);
+	Check("the phone API was asked for /v1/widget by the agent itself", calls.Any(c => c.StartsWith("GET /v1/widget ")));
+
+	async Task<int> Send(string url, string method, string path, string key, string? body = null) {
+		using var request = new HttpRequestMessage(new HttpMethod(method), url + path);
+		request.Headers.TryAddWithoutValidation("Authorization", "Bearer " + key);
+
+		if (body is not null) {
+			request.Content = new StringContent(body, Encoding.UTF8, "application/json");
+		}
+
+		using var response = await http.SendAsync(request);
+		return (int)response.StatusCode;
+	}
+
+	var widgetSigned = Make("POST", "/v1/runs", body: "{\"worker\":\"w1\"}");
+	var widgetSend = JsonSerializer.Serialize(new { method = widgetSigned.Method, path = widgetSigned.Path, query = widgetSigned.Query, body = widgetSigned.Body, nonce = widgetSigned.Nonce, ts = widgetSigned.Ts, sig = widgetSigned.Sig });
+	Check("the widget key can't send a command (403), even a correctly signed one", await Send(UrlA, "POST", "/v1/commands", widgetA.Key, widgetSend) == 403);
+	Check("the widget key can't pull the PC's work (403)", await Send(UrlA, "GET", "/v1/agent/next?wait=0", widgetA.Key) == 403);
+	Check("the widget key can't overwrite the state (403)", await Send(UrlA, "PUT", "/v1/state/widget", widgetA.Key, "{\"running\":99}") == 403);
+	Check("the widget key can't read the server's log (403)", await Send(UrlA, "GET", "/v1/logs?n=5", widgetA.Key) == 403);
+	Check("nothing the widget key tried reached the phone API", calls.Count(c => c.StartsWith("POST /v1/runs")) == 0);
+	Check("and the state is as the agent left it", (await Get(UrlA, "/v1/state/widget", widgetA.Key)).Body.Contains("\"running\":1"));
+
+	// the PC's numbers change: the widget channel follows (slowly is fine: it is only a glance)
+	widgetJson = "{\"projects\":1,\"workers\":2,\"running\":0,\"waiting\":2,\"failed\":0,\"runningNames\":[],\"waitingNames\":[\"Review\",\"Deploy\"]}";
+	Check("a change on the PC reaches the widget channel", await WaitFor(async () => {
+		await StatusOf(UrlA, phoneA.Key); // a phone looking keeps the agent in fast mode, so this doesn't wait for the slow rhythm
+		return (await Get(UrlA, "/v1/state/widget", widgetA.Key)).Body.Contains("Deploy");
+	}, 40));
 
 	// --- commands --------------------------------------------------------------------------------------------------------
 	Console.WriteLine("\n== commands through the relay ==");
@@ -271,9 +310,10 @@ try {
 	procB!.Kill(true); procB.WaitForExit();
 	Check("with A over and B gone there is nothing to work through", await WaitFor(async () => agent.Status().Active is null, 30));
 	Check("and the panel says so", agent.Status().Problem is not null);
-	procB = Launch(PortB, KeysJson(agentB, adminB, phoneB), "B", 100000, UrlA);
+	procB = Launch(PortB, KeysJson(agentB, adminB, phoneB, widgetB), "B", 100000, UrlA);
 	Check("B is back", await WaitFor(async () => await Healthy(PortB), 20));
 	Check("the agent comes back to B and pushes the state again (new relay, empty memory)", await WaitFor(async () => agent.Status().Active == "relay-b" && (await StatusOf(UrlB, phoneB.Key))?["channels"] is JsonObject c && c.ContainsKey("projects") && c.ContainsKey("runs"), 150));
+	Check("the widget channel is pushed to the new relay too, and its widget key reads it", await WaitFor(async () => (await Get(UrlB, "/v1/state/widget", widgetB.Key)) is { Status: 200 } w && w.Body.Contains("Deploy"), 40));
 
 	// --- revoking a phone key --------------------------------------------------------------------------------------------
 	Console.WriteLine("\n== revoking, pairing, secrets ==");
@@ -287,10 +327,22 @@ try {
 	Check("it holds both targets, their phone keys and the signing secret", bundle["targets"]!.AsArray().Count == 2 && bundle["targets"]![0]!["key"]!.GetValue<string>() == phoneA.Key && bundle["sign"]!.GetValue<string>() == signSecret);
 	Check("it holds no agent or admin key", !pairing.Contains(agentA.Key) && !Encoding.UTF8.GetString(RelayCommandGuard.FromBase64Url(pairing[6..])!).Contains(agentA.Key) && !Encoding.UTF8.GetString(RelayCommandGuard.FromBase64Url(pairing[6..])!).Contains(adminA.Key));
 
+	// the widget's code: read-only keys, no signing secret, no phone/agent/admin key
+	var widgetCode = agent.WidgetPairingText(out var widgetWhy);
+	Check("a widget code is made (alxw1.)", widgetCode is not null && widgetCode.StartsWith("alxw1."), widgetWhy);
+	var widgetText = Encoding.UTF8.GetString(RelayCommandGuard.FromBase64Url(widgetCode![6..])!);
+	var widgetBundle = JsonNode.Parse(widgetText)!;
+	Check("it holds both servers with their widget keys", widgetBundle["v"]!.GetValue<int>() == 1 && widgetBundle["targets"]!.AsArray().Count == 2 && widgetBundle["targets"]![0]!["key"]!.GetValue<string>() == widgetA.Key && widgetBundle["targets"]![1]!["key"]!.GetValue<string>() == widgetB.Key && widgetBundle["targets"]![1]!["url"]!.GetValue<string>() == UrlB);
+	Check("it holds no signing secret, no phone, agent or admin key", !widgetText.Contains(signSecret) && !widgetText.Contains("\"sign\"") && new[] { agentA, adminA, phoneA, agentB, adminB, phoneB }.All(k => !widgetText.Contains(k.Key)));
+	Check("a pairing code for the phone is not a widget code and the other way round", pairing.StartsWith("alxp1.") && !pairing.Contains("alxw1.") && widgetCode.StartsWith("alxw1.") && !widgetCode.Contains("alxp1."));
+
+	agent.Revoke(widgetB.Id);
+	Check("a revoked widget key stops on B within seconds, the phone and widget key of A don't", await WaitFor(async () => (await Get(UrlB, "/v1/status", widgetB.Key)).Status == 401, 12) && (await Get(UrlA, "/v1/status", widgetA.Key)).Status != 401);
+
 	var logText = string.Join("\n", agent.LogLines()) + "\n" + File.ReadAllText(Path.Combine(folder, "agent.log"));
 	var statusText = File.Exists(Path.Combine(folder, "status.json")) ? File.ReadAllText(Path.Combine(folder, "status.json")) : "";
 	var configText = File.ReadAllText(Path.Combine(folder, "targets.json"));
-	var allKeys = new[] { agentA, adminA, phoneA, agentB, adminB, phoneB }.Select(k => k.Key).ToList();
+	var allKeys = new[] { agentA, adminA, phoneA, agentB, adminB, phoneB, widgetA, widgetB }.Select(k => k.Key).ToList();
 	Check("no key in the agent's log", allKeys.All(k => !logText.Contains(k)));
 	Check("no key in status.json", statusText.Length > 0 && allKeys.All(k => !statusText.Contains(k)));
 	Check("no key in targets.json (only the protected form)", allKeys.All(k => !configText.Contains(k)));
@@ -321,6 +373,17 @@ try {
 	Check("a newer format is left alone", File.Exists(Path.Combine(folder2, "inbox", "future.json")));
 	Check("the import says what it did", done.Count == 4 && done.Any(line => line.StartsWith("ibm-1: added")));
 	Check("the import wrote no key in plain text", !File.ReadAllText(store2.ConfigPath).Contains("alxr_aaaa1111_x"));
+
+	// what Deploy-Aws.ps1 -Update leaves: a widget key for a server that is already here, and nothing else
+	File.WriteAllText(Path.Combine(folder2, "inbox", "widget-only.json"), JsonSerializer.Serialize(new { version = 1, name = "ibm-1", widgetKeyId = "dddd4444", widgetKey = P("alxr_dddd4444_w") }));
+	File.WriteAllText(Path.Combine(folder2, "inbox", "widget-stranger.json"), JsonSerializer.Serialize(new { version = 1, name = "nobody", widgetKeyId = "eeee5555", widgetKey = P("alxr_eeee5555_w") }));
+	var widgetDone = store2.ImportInbox();
+	var withWidget = store2.Load();
+	var ibm = withWidget.Targets.First(t => t.Name == "ibm-1");
+	Check("a widget-only file adds the key to the server that is already here", ibm.WidgetKeyId == "dddd4444" && ibm.WidgetKey == P("alxr_dddd4444_w") && !File.Exists(Path.Combine(folder2, "inbox", "widget-only.json")));
+	Check("and keeps that server's other keys as they were", ibm.AgentKeyId == "aaaa1111" && ibm.PhoneKeyId == "cccc3333" && ibm.AdminKeyId == "bbbb2222" && ibm.Url == "https://relay.example.com");
+	Check("a widget key for a server this PC doesn't have is left alone", File.Exists(Path.Combine(folder2, "inbox", "widget-stranger.json")) && withWidget.Targets.All(t => t.Name != "nobody") && widgetDone.Any(line => line.Contains("doesn't have")));
+	Check("no widget key in plain text in targets.json", !File.ReadAllText(store2.ConfigPath).Contains("alxr_dddd4444_w"));
 
 	Directory.Delete(folder, true);
 	Directory.Delete(folder2, true);
