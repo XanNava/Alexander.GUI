@@ -523,7 +523,7 @@ try {
 	$r = Call 'GET' '/v1/agent/guests' $agent
 	$dave = @($r.Json.guests) | Where-Object { $_.id -eq $friendA.Id }
 	Check 'the PC reads the friends back: name, visits, last seen' ($dave -and $dave.name -like 'Dave*' -and $dave.visits -ge 5 -and $dave.lastSeen -and $dave.firstSeen) "($($r.Body))"
-	Check 'the PC can tell that a friend never came (no name, no visits)' ((@($r.Json.guests) | Where-Object { $_.id -eq $friendB.Id }).visits -ge 1)
+	Check 'the PC sees the other friend's visits too' ((@($r.Json.guests) | Where-Object { $_.id -eq $friendB.Id }).visits -ge 1)
 
 	# A friend key never takes the place of a relay key.
 	$secret = $friendX.Key.Substring($friendX.Key.LastIndexOf('_') + 1)
