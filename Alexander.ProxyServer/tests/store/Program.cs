@@ -146,34 +146,31 @@ async Task Contract(string label, Func<RelayOptions, Task<Node>> make, bool real
 
 	var limited = await make(Options());
 	var queued = 0;
+	string? lastError = null;
 
 	for (var i = 0; i < CommandLimits.MaxPerKey + 1; i++) {
 		var (queuedCommand, _, error) = await limited.Commands.EnqueueAsync("busy", "GET", "/v1/usage", "", "", $"nonce-limit-{i:D3}", ts, Sig, DateTimeOffset.UtcNow);
 		queued += queuedCommand is not null ? 1 : 0;
-		Check($"command {i + 1} of a key: {(i < CommandLimits.MaxPerKey ? "queued" : "refused")}", i < CommandLimits.MaxPerKey ? queuedCommand is not null : error is not null && queuedCommand is null);
-
-		if (i is > 2 and < CommandLimits.MaxPerKey - 1) {
-			fail += 0; // (the middle ones are checked by the count below, not printed one by one)
-		}
+		lastError = error;
 	}
 
-	Check("twenty per key were taken in", queued == CommandLimits.MaxPerKey);
+	Check("twenty commands from one key are taken in", queued == CommandLimits.MaxPerKey, queued.ToString());
+	Check("the twenty-first is refused", lastError is not null);
 	var (afterLimit, _, _) = await limited.Commands.EnqueueAsync("busy", "GET", "/v1/usage", "", "", "nonce-limit-000", ts, Sig, DateTimeOffset.UtcNow);
 	Check("a retry of an accepted command still answers (even when the key is full)", afterLimit is not null);
 	var (otherKey, _, _) = await limited.Commands.EnqueueAsync("calm", "GET", "/v1/usage", "", "", "nonce-calm-001", ts, Sig, DateTimeOffset.UtcNow);
 	Check("another key is not held up by the busy one", otherKey is not null);
 
 	var shortLived = await make(Options(ttl: 1));
-	var (brief, _, _) = await shortLived.Commands.EnqueueAsync("key1", "GET", "/v1/usage", "", "", "nonce-short-1", ts, Sig, DateTimeOffset.UtcNow);
-	var (briefTaken, _, _) = await shortLived.Commands.EnqueueAsync("key1", "GET", "/v1/usage", "", "", "nonce-short-2", ts, Sig, DateTimeOffset.UtcNow);
+	await shortLived.Commands.EnqueueAsync("key1", "GET", "/v1/usage", "", "", "nonce-short-1", ts, Sig, DateTimeOffset.UtcNow);
 	var one = await shortLived.Commands.TakeAsync(1, TimeSpan.Zero, CancellationToken.None);
+	var (brief, _, _) = await shortLived.Commands.EnqueueAsync("key1", "GET", "/v1/usage", "", "", "nonce-short-2", ts, Sig, DateTimeOffset.UtcNow);
 	await Task.Delay(1500);
-	Check("a command past its time reads as expired", await shortLived.Commands.GetAsync(brief!.Id, "key1", false, TimeSpan.Zero, CancellationToken.None) is { State: "expired" });
-	Check("so does one the PC had taken", one.Count == 1 && await shortLived.Commands.GetAsync(one[0].Id, "key1", false, TimeSpan.Zero, CancellationToken.None) is { State: "expired" });
+	Check("a command that waited past its time reads as expired", await shortLived.Commands.GetAsync(brief!.Id, "key1", false, TimeSpan.Zero, CancellationToken.None) is { State: "expired" });
+	Check("so does one the PC had taken and never answered", one.Count == 1 && await shortLived.Commands.GetAsync(one[0].Id, "key1", false, TimeSpan.Zero, CancellationToken.None) is { State: "expired" });
 	Check("an expired one is not handed over", (await shortLived.Commands.TakeAsync(5, TimeSpan.Zero, CancellationToken.None)).Count == 0);
 	Check("an answer for an expired one is refused", !await shortLived.Commands.CompleteAsync(one[0].Id, 200, "{}", DateTimeOffset.UtcNow));
 	Check("expired commands aren't counted", await shortLived.Commands.CountsAsync() is (0, 0));
-	_ = briefTaken;
 
 	Console.WriteLine(" who was seen, where the PC went, revoked keys");
 	n = await make(Options());
@@ -293,6 +290,7 @@ async Task Instances(string label, Func<Task<IRelayTable>> freshTable) {
 	await b.Relay.SyncAsync(DateTimeOffset.UtcNow);
 	Check("and clearing it clears it for B", b.Relay.Handoff is null);
 
+	await d.Relay.SyncAsync(DateTimeOffset.UtcNow);
 	Check("every instance agrees on when the store began (an instance that is recycled is not a restart)", a.Relay.Started == b.Relay.Started && b.Relay.Started == d.Relay.Started && a.Relay.Started <= DateTimeOffset.UtcNow);
 
 	Console.WriteLine(" usage counts add up across instances");

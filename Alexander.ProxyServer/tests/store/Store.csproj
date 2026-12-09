@@ -3,7 +3,7 @@
   <!--
     Tests for the relay's stores (Storage\, Relay\, Metering\): the in-memory ones and the shared ones, which run over a fake
     table here and, with ALX_TEST_TABLE set, over a real DynamoDB table. Compiles the relay's own source files, so what is
-    tested is what ships. Run:  dotnet run --project tests\store -c Release
+    tested is what ships. Run it with: dotnet run, from this folder (see the relay README, "Tests").
   -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
