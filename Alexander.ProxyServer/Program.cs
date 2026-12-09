@@ -592,9 +592,10 @@ void ApplyRevoked() {
 	}
 }
 
-// A phone looking (not the PC's agent or the admin key) is what makes the PC wait for commands instead of looking now and then.
+// A phone looking is what makes the PC wait for commands instead of looking now and then. Only a key that can SEND commands counts: the agent and
+// admin keys are the PC's own, and a read-only key (the home-screen widget, polling every quarter hour) is not someone about to send one.
 void NotePhone(Principal who, DateTimeOffset now) {
-	if (!who.Has(Scopes.Agent) && !who.Has(Scopes.Admin)) {
+	if (who.Has(Scopes.Command) && !who.Has(Scopes.Agent) && !who.Has(Scopes.Admin)) {
 		relay.PhoneSeen(now);
 	}
 }

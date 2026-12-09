@@ -50,29 +50,72 @@ function New-RelayKey([string]$Label, [string[]]$Scopes, [int]$Days = 0) {
 	}
 }
 
-# The three keys one target needs: the PC's agent, the admin key (logs and key list - PC only) and the phone's.
+# What the relay is given for one key: hashes only, never the key.
+function ConvertTo-RelayKeyRecord($Key) {
+	$record = [ordered]@{ id = $Key.Id; label = $Key.Label; scopes = @($Key.Scopes); hash = $Key.Hash }
+
+	if ($Key.Expires) {
+		$record.expires = $Key.Expires
+	}
+
+	[pscustomobject]$record
+}
+
+# The four keys one target needs: the PC's agent, the admin key (logs and key list - PC only), the phone's, and the home-screen widget's.
+# The widget's is scope "read" only: it can look at the state, never send a command - and it is its own key, so it can be revoked on its own.
 function New-RelayKeySet([string]$Target, [int]$PhoneDays = 365) {
 	$agent = New-RelayKey "$Target agent" @('agent')
 	$admin = New-RelayKey "$Target admin" @('admin')
 	$phone = New-RelayKey "$Target phone" @('read', 'command') $PhoneDays
-
-	# What the relay is given: hashes only.
-	$records = foreach ($key in $agent, $admin, $phone) {
-		$record = [ordered]@{ id = $key.Id; label = $key.Label; scopes = @($key.Scopes); hash = $key.Hash }
-
-		if ($key.Expires) {
-			$record.expires = $key.Expires
-		}
-
-		[pscustomobject]$record
-	}
+	$widget = New-RelayKey "$Target widget" @('read') $PhoneDays
 
 	[pscustomobject]@{
 		Agent    = $agent
 		Admin    = $admin
 		Phone    = $phone
-		KeysJson = (ConvertTo-Json -InputObject @($records) -Compress)
+		Widget   = $widget
+		KeysJson = (ConvertTo-Json -InputObject @(foreach ($key in $agent, $admin, $phone, $widget) { ConvertTo-RelayKeyRecord $key }) -Compress)
 	}
+}
+
+# For a relay that is already running: its key list (Relay__KeysJson as the cloud has it - JSON, or base64 / base64url of it) with a widget key added,
+# so the other keys, and the phone paired with them, stay exactly as they are. Returns the new key and the new list, or $null when the list already
+# has a widget key (pass -Rotate to replace it: the old one stops working).
+function Add-RelayWidgetKey([string]$ExistingKeys, [string]$Target, [switch]$Rotate, [int]$Days = 365) {
+	$text = $ExistingKeys.Trim()
+
+	if (-not $text.StartsWith('[')) {
+		$padded = $text.Replace('-', '+').Replace('_', '/')
+
+		while ($padded.Length % 4 -ne 0) {
+			$padded += '='
+		}
+
+		$text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($padded))
+	}
+
+	$label = "$Target widget"
+	$records = @(ConvertFrom-Json $text)
+
+	if (@($records | Where-Object { $_.label -eq $label }).Count -gt 0 -and -not $Rotate) {
+		return $null
+	}
+
+	$widget = New-RelayKey $label @('read') $Days
+
+	# Rebuilt one by one (not passed through as parsed) so a single scope stays a list and nothing is dropped.
+	$list = @(foreach ($record in ($records | Where-Object { $_.label -ne $label })) {
+		$copy = [ordered]@{ id = [string]$record.id; label = [string]$record.label; scopes = @($record.scopes | ForEach-Object { [string]$_ }); hash = [string]$record.hash }
+
+		if ($record.expires) {
+			$copy.expires = [string]$record.expires
+		}
+
+		[pscustomobject]$copy
+	})
+	$list += ConvertTo-RelayKeyRecord $widget
+
+	[pscustomobject]@{ Widget = $widget; KeysJson = (ConvertTo-Json -InputObject @($list) -Compress) }
 }
 
 # DPAPI for the current Windows user, as base64 - what Alexander's agent reads back with the same protection.
@@ -125,8 +168,30 @@ function Write-RelayInbox([string]$Name, [string]$Kind, [string]$Url, $KeySet, $
 		limits     = $Limits
 	}
 
+	if ($KeySet.PSObject.Properties['Widget'] -and $KeySet.Widget) {
+		$entry.widgetKeyId = $KeySet.Widget.Id
+		$entry.widgetKey = Protect-ForCurrentUser $KeySet.Widget.Key
+	}
+
 	$file = Join-Path $folder ("{0}.json" -f ($Name -replace '[^A-Za-z0-9._-]', '_'))
 	Set-Content -Path $file -Value (ConvertTo-Json -InputObject $entry -Depth 5) -Encoding ascii
+	$file
+}
+
+# A widget key for a server Alexander already has (what -Update leaves): the agent adds it to that server's entry and deletes the file.
+function Write-RelayInboxWidget([string]$Name, $WidgetKey) {
+	$folder = Join-Path (Get-RelayFolder) 'inbox'
+	New-Item -ItemType Directory -Force $folder | Out-Null
+
+	$entry = [ordered]@{
+		version     = 1
+		name        = $Name
+		widgetKeyId = $WidgetKey.Id
+		widgetKey   = Protect-ForCurrentUser $WidgetKey.Key
+	}
+
+	$file = Join-Path $folder ("{0}.widget.json" -f ($Name -replace '[^A-Za-z0-9._-]', '_'))
+	Set-Content -Path $file -Value (ConvertTo-Json -InputObject $entry -Depth 3) -Encoding ascii
 	$file
 }
 
@@ -276,5 +341,6 @@ function Complete-RelayDeploy([string]$Name, [string]$Kind, [string]$Url, $KeySe
 	$file = Write-RelayInbox $Name $Kind $Url $KeySet $Limits
 	Write-Host "  Up. The keys were protected for this Windows user and handed to Alexander: $file" -ForegroundColor Green
 	Write-Host '  Alexander picks the file up by itself (Relay panel). Then: turn Relay on there, "Copy pairing code", paste it into the phone app at the relay address.'
+	Write-Host '  For the home-screen widget: "Copy widget code" (a read-only key) and paste that into the widget app (Alexander.UI.Mobile\widget).'
 	Write-Host "  Phone app: $($Url.TrimEnd('/'))/"
 }

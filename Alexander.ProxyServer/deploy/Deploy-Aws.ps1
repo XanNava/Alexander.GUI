@@ -3,7 +3,8 @@
 #   .\Deploy-Aws.ps1                    shows every command it WOULD run, runs none (no login, no cloud call, no cost)
 #   .\Deploy-Aws.ps1 -Go                does it (a new function, new keys)
 #   .\Deploy-Aws.ps1 -Go -Update        upgrades the function that is already there: new code, the table, new settings - the keys,
-#                                       the limits and the phone's pairing stay as they are
+#                                       the limits and the phone's pairing stay as they are. One key is ADDED: a read-only one for the
+#                                       phone's home-screen widget (the others are untouched). -NewWidgetKey replaces that one.
 #   .\Deploy-Aws.ps1 -Go -Remove        takes it down (function, its URL, its role, its table)
 #
 # Before -Go (the walkthrough, docs\AWS-Setup.md, has the screens): an AWS account, the AWS CLI (https://aws.amazon.com/cli/) signed in by you with `aws login` (or `aws configure` / SSO) - this script
@@ -41,6 +42,7 @@ param(
 	[long]$CpuSeconds = -1,
 	[long]$AwakeSeconds = -1,
 	[switch]$Update,
+	[switch]$NewWidgetKey,
 	[switch]$Go,
 	[switch]$Remove
 )
@@ -63,6 +65,10 @@ if ($Table -notmatch '^[A-Za-z0-9_.-]{3,255}$') {
 
 if ($Update -and $Remove) {
 	throw '-Update and -Remove do not go together.'
+}
+
+if ($NewWidgetKey -and -not $Update) {
+	throw '-NewWidgetKey goes with -Update (a new function gets a widget key anyway).'
 }
 
 $role = "$Name-role"
@@ -235,9 +241,11 @@ try {
 		Invoke-Step 'upload the new code' { aws lambda update-function-code --function-name $Name --region $Region --zip-file "fileb://$zip" --output off } "aws lambda update-function-code --function-name $Name --region $Region --zip-file fileb://relay.zip" -Go:$Go
 		Invoke-Step 'wait until the new code is in place' { aws lambda wait function-updated --function-name $Name --region $Region } "aws lambda wait function-updated --function-name $Name --region $Region" -Go:$Go
 
-		Write-Host '  - change the settings: add the store (every existing setting, the keys among them, is kept as it is)'
+		Write-Host '  - change the settings: add the store, and a read-only widget key (every existing setting, the other keys among them, is kept as it is)'
 		Write-Host "      aws lambda get-function-configuration --function-name $Name --region $Region --query Environment.Variables" -ForegroundColor DarkGray
-		Write-Host "      aws lambda update-function-configuration --function-name $Name --region $Region --memory-size $memory --environment file://env.json   (Relay__Store=$Store, Relay__Table=$Table added)" -ForegroundColor DarkGray
+		Write-Host "      aws lambda update-function-configuration --function-name $Name --region $Region --memory-size $memory --environment file://env.json   (Relay__Store=$Store, Relay__Table=$Table added; Relay__KeysJson gains one read-only key, as a hash)" -ForegroundColor DarkGray
+
+		$widgetAdded = $null
 
 		if ($Go) {
 			$current = aws lambda get-function-configuration --function-name $Name --region $Region --query Environment.Variables --output json | Out-String
@@ -253,6 +261,21 @@ try {
 
 			foreach ($key in $storeSettings.Keys) {
 				$merged[$key] = [string]$storeSettings[$key]
+			}
+
+			# The widget's key: made here, only its hash goes to the function, the key itself goes to Alexander's inbox once the relay is up.
+			if ($merged.Contains('Relay__KeysJson') -and $merged['Relay__KeysJson']) {
+				$widgetAdded = Add-RelayWidgetKey $merged['Relay__KeysJson'] $Name -Rotate:$NewWidgetKey
+
+				if ($widgetAdded) {
+					$merged['Relay__KeysJson'] = ConvertTo-Base64Url ([Text.Encoding]::UTF8.GetBytes($widgetAdded.KeysJson))
+				}
+				else {
+					Write-Host '  The relay already has a widget key; left as it is (-NewWidgetKey makes a new one).' -ForegroundColor DarkGray
+				}
+			}
+			else {
+				Write-Warning 'The function has no Relay__KeysJson setting, so no widget key was added.'
 			}
 
 			Set-Content -Path $envJson -Value (ConvertTo-Json -InputObject @{ Variables = $merged } -Compress) -Encoding ascii
@@ -278,6 +301,13 @@ try {
 			}
 
 			Write-Host '  Up, with the new code. Nothing changes in Alexander or on the phone: the keys and the address are the same.' -ForegroundColor Green
+
+			if ($widgetAdded) {
+				$file = Write-RelayInboxWidget $Name $widgetAdded.Widget
+				Write-Host "  A read-only widget key was added and handed to Alexander (protected for this Windows user): $file" -ForegroundColor Green
+				Write-Host '  Then: Relay panel > "Copy widget code" (or Tools\Relay.ps1 widget), and paste it into the widget app on the phone.'
+			}
+
 			Write-Host '  Check it:  Tools\Relay.ps1 status   (the relay now says store = dynamodb)'
 		}
 		else {
