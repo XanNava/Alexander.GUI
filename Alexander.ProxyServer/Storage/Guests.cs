@@ -86,15 +86,14 @@ public static partial class GuestRules {
 		var space = false;
 
 		foreach (var rune in raw.EnumerateRunes()) {
-			var category = Rune.GetUnicodeCategory(rune);
-
-			if (category is UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.Surrogate or UnicodeCategory.OtherNotAssigned or UnicodeCategory.PrivateUse
-				or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator) {
+			// Tabs, line breaks and the like are spaces (so two words on two lines stay two words); the other control and format characters
+			// (a bell, zero-width marks, bidi overrides) are dropped, as are unassigned and private-use ones.
+			if (Rune.IsWhiteSpace(rune)) {
+				space = builder.Length > 0;
 				continue;
 			}
 
-			if (Rune.IsWhiteSpace(rune)) {
-				space = builder.Length > 0;
+			if (Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.Surrogate or UnicodeCategory.OtherNotAssigned or UnicodeCategory.PrivateUse) {
 				continue;
 			}
 
