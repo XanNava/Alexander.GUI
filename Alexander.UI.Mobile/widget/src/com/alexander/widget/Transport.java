@@ -4,7 +4,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
-import java.net.URL;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 
 /** One GET to a relay with its key. An interface so the failover logic can be tested without a network. */
@@ -31,7 +31,7 @@ interface Transport {
 				throw new IOException("address not allowed");
 			}
 
-			HttpURLConnection connection = (HttpURLConnection) new URL(baseUrl + path).openConnection();
+			HttpURLConnection connection = (HttpURLConnection) URI.create(baseUrl + path).toURL().openConnection();
 
 			try {
 				connection.setInstanceFollowRedirects(false);

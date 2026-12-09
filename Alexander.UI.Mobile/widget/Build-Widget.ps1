@@ -29,7 +29,12 @@ function Find-AndroidSdk {
 
 function Find-Jdk {
 	$roots = @($env:JAVA_HOME)
-	$roots += (Get-ChildItem 'C:\Program Files (x86)\Android\openjdk', 'C:\Program Files\Android\openjdk', 'C:\Program Files\Eclipse Adoptium', 'C:\Program Files\Java', 'C:\Program Files\Microsoft' -Directory -ErrorAction SilentlyContinue | ForEach-Object { Get-ChildItem $_.FullName -Directory -Filter 'jdk*' -ErrorAction SilentlyContinue } | Sort-Object Name -Descending | ForEach-Object { $_.FullName })
+	# A JDK folder is named jdk-... and sits directly under one of these.
+	foreach ($parent in 'C:\Program Files (x86)\Android\openjdk', 'C:\Program Files\Android\openjdk', 'C:\Program Files\Eclipse Adoptium', 'C:\Program Files\Java', 'C:\Program Files\Microsoft') {
+		if (Test-Path $parent) {
+			$roots += (Get-ChildItem $parent -Directory -Filter 'jdk*' | Sort-Object Name -Descending | ForEach-Object { $_.FullName })
+		}
+	}
 
 	foreach ($root in $roots) {
 		if ($root -and (Test-Path (Join-Path $root 'bin\javac.exe')) -and (Test-Path (Join-Path $root 'bin\keytool.exe'))) { return $root }
