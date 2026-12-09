@@ -1,7 +1,7 @@
 'use strict';
 
-// Sharing workers with friends, from the owner's side of the app: the drop-down menu at the top, "share selected" (tick workers, then
-// choose who sees them), and the list of friends. Loaded before app.js and only defines functions; they use app.js's helpers (h, api, view, ...)
+// Sharing workers with users (friends), from the owner's side of the app: the drop-down menu at the top, "share selected" (tick workers, then
+// choose who sees them), and the list of users. Loaded before app.js and only defines functions; they use app.js's helpers (h, api, view, ...)
 // when they run.
 //
 // What happens where: a friend's token is made, revoked and switched to "may answer" in the Relay panel on the PC (never from here: a token
@@ -33,7 +33,7 @@ function menuOpen() {
 			app.select
 				? menuItem('Stop selecting', selectStop)
 				: menuItem('Share workers…', selectStart),
-			menuItem('Friends', () => { location.hash = '#/f'; }));
+			menuItem('Users', () => { location.hash = '#/f'; }));
 	}
 
 	items.push(menuItem(Relay.active ? 'Relay' : 'Security and settings', () => { location.hash = Relay.active ? '#/r' : '#/s'; }));
@@ -151,7 +151,7 @@ function friendLines(friend) {
 }
 
 async function friendsView(gen) {
-	setBar('Friends', '#/', true);
+	setBar('Users', '#/', true);
 	const holder = h('div', null, h('p', { class: 'empty', text: 'Loading…' }));
 	view.replaceChildren(holder);
 
@@ -162,10 +162,10 @@ async function friendsView(gen) {
 			return;
 		}
 
-		const rows = [h('p', { class: 'note', text: 'Friends are people you gave a link to. They see only the workers you share with them (Menu → Share workers…). Links are made, switched to "may answer" and revoked in the Relay panel on the PC, not here.' })];
+		const rows = [h('p', { class: 'note', text: 'Users are people you gave a link to. They see only the workers you share with them (Menu → Share workers…). Links are made, switched to "may answer" and revoked in the Relay panel on the PC, not here.' })];
 
 		if (!data.friends.length) {
-			rows.push(h('p', { class: 'empty', text: 'No friends yet. In Alexander on the PC: Relay panel → Add a friend.' }));
+			rows.push(h('p', { class: 'empty', text: 'No users yet. In Alexander on the PC: Relay panel → Add a user.' }));
 		}
 
 		for (const friend of data.friends) {
@@ -191,8 +191,8 @@ async function shareSheet() {
 
 	if (!data.friends.length) {
 		await sheet(close => [
-			h('h3', { text: 'No friends yet' }),
-			h('p', { class: 'note', text: 'Make a link for someone first: in Alexander on the PC, Relay panel → Add a friend. Then come back and share these workers with them.' }),
+			h('h3', { text: 'No users yet' }),
+			h('p', { class: 'note', text: 'Make a link for someone first: in Alexander on the PC, Relay panel → Add a user. Then come back and share these workers with them.' }),
 			h('div', { class: 'actions' }, h('button', { class: 'btn primary', type: 'button', onclick: () => close(true) }, 'OK'))
 		]);
 
@@ -204,7 +204,7 @@ async function shareSheet() {
 	const choice = await sheet(close => [
 		h('h3', { text: `${workers.length} worker${workers.length === 1 ? '' : 's'} selected` }),
 		h('p', { class: 'note', text: workers.slice(0, 4).map(worker => worker.name).join(', ') + (workers.length > 4 ? ` and ${workers.length - 4} more` : '') }),
-		h('p', { class: 'note', text: 'Who sees them? A friend sees each worker\'s name, whether it is running, the end of its last output, a TL;DR if one was already made, and its questions. Look at the output of these workers first: it is shown as it is.' }),
+		h('p', { class: 'note', text: 'Who sees them? A user sees each worker\'s name, whether it is running, the end of its last output, a TL;DR if one was already made, and its questions. Look at the output of these workers first: it is shown as it is.' }),
 		boxes.map(({ friend, box }) => h('div', { class: 'check' }, box, h('label', { for: box.id, text: `${friend.name}${friend.active ? '' : ' (run out)'}${friend.canPrompt ? ' · may answer' : ''}` }))),
 		h('div', { class: 'actions' },
 			h('button', { class: 'btn', type: 'button', onclick: () => close(null) }, 'Cancel'),
@@ -219,7 +219,7 @@ async function shareSheet() {
 	const chosen = boxes.filter(({ box }) => box.checked).map(({ friend }) => friend);
 
 	if (!chosen.length) {
-		toast('Tick at least one friend.', true);
+		toast('Tick at least one user.', true);
 		return;
 	}
 
@@ -237,7 +237,7 @@ async function shareSheet() {
 
 	try {
 		const result = await api('POST', '/v1/shares', { friends: chosen.map(friend => friend.id), workers: workers.map(worker => worker.id), on: choice === 'on' });
-		toast(choice === 'on' ? `Shared with ${chosen.length} friend${chosen.length === 1 ? '' : 's'}${result.changed === 0 ? ' (they already had these)' : ''}.` : 'Stopped sharing.');
+		toast(choice === 'on' ? `Shared with ${chosen.length} user${chosen.length === 1 ? '' : 's'}${result.changed === 0 ? ' (they already had these)' : ''}.` : 'Stopped sharing.');
 		app.select = null;
 		selectBar();
 		route();

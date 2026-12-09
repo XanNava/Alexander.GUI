@@ -15,7 +15,7 @@ namespace Alexander.Gui.Panels.Relay;
 //   * Turn on / off - the whole relay (off until you turn it on; nothing is sent anywhere while it is off);
 //   * Copy pairing code - the text the phone app takes to pair (holds the phone keys and the signing secret: paste it into the phone only);
 //   * New signing secret - every paired phone stops working until paired again;
-//   * Friends (RelayFriendsView) - tokens for other people: a label, who used it, which workers they see, revoke;
+//   * Users (RelayFriendsView, between the buttons and the servers) - tokens for other people: a label, who used it, which workers they see, revoke;
 //   * for each server: use this one / choose by itself, turn off, the server's own request log (admin key), remove.
 // Refreshes itself every 2 seconds, but only redraws when something changed; the ⟳ checks every server now.
 [Panel("relay", "Relay", Xaml = "Relay/RelayPanel.xaml", Icon = 0xE753, Group = PanelGroup.System)]
@@ -52,7 +52,7 @@ public sealed class RelayPanel : PanelLogic {
 		Part<Button>("CopyCode").Click += (_, _) => CopyCode();
 		Part<Button>("CopyWidget").Click += (_, _) => CopyWidgetCode();
 		Part<Button>("NewSecret").Click += async (_, _) => await NewSecretAsync();
-		friendsView = new RelayFriendsView(Part<StackPanel>("Friends"), Part<TextBlock>("FriendsNote"), Part<Button>("AddFriend"), Host, () => sections.XamlRoot);
+		friendsView = new RelayFriendsView(Part<StackPanel>("Friends"), Part<Border>("UsersBanner"), Part<TextBlock>("UsersTitle"), Part<TextBlock>("UsersDetail"), Part<Button>("AddFriend"), Host, () => sections.XamlRoot, ToneBrush);
 
 		timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
 		timer.Tick += (_, _) => Show(force: false);
