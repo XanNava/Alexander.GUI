@@ -41,6 +41,12 @@ Relay mode puts `Relay.api(...)` under the same `api()` the rest of the app call
 - Calls between relays need each relay to list the others in `Relay__Peers` and `Relay__AllowedOrigins` (the deploy scripts' `-Peer`).
 - The **pairing code** `alxp1.<base64url JSON>` carries `{targets: [{name, url, key}], sign}`. It comes from the Relay panel (*Copy pairing code*) or `Tools\Relay.ps1 pair`. Paste it once; clear the clipboard.
 
+## The home-screen widget
+
+`widget\` is a small **native Android app** (not part of this PWA: a PWA can't draw a home-screen widget) with two widgets, small and medium: PC online / offline and last seen, how many workers are
+running / waiting for an answer / failed, and which relay answered. It holds a separate **read-only** key, so it can look but never send a command. Build, install, pairing and limits:
+`widget\README.md`.
+
 ## Run it by hand
 
 The relay serves the folder as it is (`Alexander.ProxyServer`'s build copies `web\` beside the program). For a quick look without a cloud: build the relay to a scratch folder

@@ -96,8 +96,10 @@ When the URL answers `/healthz`, the keys are protected for your Windows user an
 .\Deploy-Aws.ps1 -Go -Update
 ```
 
-`-Update` makes the table and the role's permission to use it, uploads the new code, then adds `Relay__Store=dynamodb` to the function's settings (every other setting - the keys, the limits - is kept as it
-is). Nothing changes in Alexander or on the phone: same address, same keys, no new pairing. The only gap is the few seconds while the new code starts, and a command that is in flight then is lost
+`-Update` makes the table and the role's permission to use it, uploads the new code, then adds `Relay__Store=dynamodb` to the function's settings, and one more key: a **read-only key for the phone's
+home-screen widget** (`Alexander.UI.Mobile\widget`), added to `Relay__KeysJson` as a hash (every other setting - the other keys, the limits - is kept as it is; `-NewWidgetKey` replaces that key). The key
+itself goes only to Alexander's inbox on this PC (protected for your Windows user); the Relay panel's *Copy widget code* (or `Tools\Relay.ps1 widget`) makes the code for the widget app from it.
+Nothing changes in Alexander or on the phone: same address, same keys, no new pairing. The only gap is the few seconds while the new code starts, and a command that is in flight then is lost
 (the phone shows it and can send it again).
 
 ### What the table costs, and what is in it

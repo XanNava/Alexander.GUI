@@ -79,11 +79,11 @@ the PC by `deploy\Common.ps1`. Each key has scopes and an optional expiry:
 | Scope | Can |
 |---|---|
 | `agent` | the PC: push state, fetch commands, post results, hand over a note, set the revoked list, seed usage |
-| `read` | the phone: read state and command answers |
+| `read` | the phone: read state and command answers (a key with **only** `read` is the home-screen widget's: it can look, never send, and is not counted as "a phone looking") |
 | `command` | the phone: queue a (signed) command |
 | `admin` | the PC only: `/v1/logs`, `/v1/keys` |
 
-Each target gets three keys (agent, admin, phone). The keys live in `%AppData%\Alexander\Gui\relay\targets.json`, protected with Windows DPAPI for
+Each target gets four keys (agent, admin, phone, widget: `read` only; a server made before the widget has three until `Deploy-Aws.ps1 -Update` adds the fourth). The keys live in `%AppData%\Alexander\Gui\relay\targets.json`, protected with Windows DPAPI for
 your user. A key that is revoked (panel, or `Tools\Relay.ps1 revoke KEYID`) stops working on **every** relay the next time the agent connects.
 
 A wrong key gets `401` and nothing else; too many wrong keys from an address are throttled.
@@ -95,7 +95,7 @@ A wrong key gets `401` and nothing else; too many wrong keys from an address are
 | `GET /healthz` | none | the host's probe: no key, not metered, not logged |
 | `GET /relay.json` | none | `{relay, name, version}`: how the phone app recognises a relay |
 | `GET /v1/status` | any | usage, level, peers, whether the PC is connected, `idlePollS` |
-| `GET /v1/state/{channel}` | read, agent, admin | `projects`, `runs`, `usage` |
+| `GET /v1/state/{channel}` | read, agent, admin | `projects`, `runs`, `usage`, `widget` (the few numbers the home-screen widget shows) |
 | `PUT /v1/state/{channel}` | agent | the PC pushes a channel (changed ones only) |
 | `POST /v1/commands` | command | queue a signed command (id back) |
 | `GET /v1/commands/{id}?wait=` | command, read, admin | its status and result (long poll) |
