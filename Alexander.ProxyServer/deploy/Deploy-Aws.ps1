@@ -309,6 +309,10 @@ try {
 			}
 
 			Write-Host '  Check it:  Tools\Relay.ps1 status   (the relay now says store = dynamodb)'
+
+			# Every step above threw on failure, so reaching here is success: don't let a stray code from the last native call (the
+			# 2026-12-09 run ended with 255 after "Up, with the new code") become the script's exit code.
+			$global:LASTEXITCODE = 0
 		}
 		else {
 			Write-Host ''
@@ -386,6 +390,7 @@ try {
 		}
 
 		Complete-RelayDeploy $Name 'aws' $url.Trim() $keys $limits
+		$global:LASTEXITCODE = 0   # every step threw on failure: reaching here is success
 	}
 	else {
 		Write-Host ''

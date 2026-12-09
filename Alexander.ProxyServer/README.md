@@ -193,7 +193,9 @@ dotnet <scratch>\store\Store.dll
 
 - `Deploy-Aws.ps1` was run for real once (2026-12-08, us-east-1) in the original `memory` form: the relay went live on a Lambda Function URL and served its routes and the phone app, but
   on a new AWS account the reserved-concurrency step is refused, so Lambda ran more than one instance and the phone's commands were lost between them (confirmed 2026-12-09 from the relay's
-  own log). The DynamoDB store (`-Store dynamodb`, the default) is the fix: written and tested against a fake table with several instances; **see the changelog for whether it has run against the real service yet**.
+  own log). The DynamoDB store (`-Store dynamodb`, the default) is the fix: tested against a fake table with several instances, then deployed with `Deploy-Aws.ps1 -Go -Update` on 2026-12-09 and
+  checked read-only afterwards: the table is active (10 / 15 units, time-to-live on), the function has `Relay__Store=dynamodb`, the PC agent reconnected and the relay wrote its first rows. **Not yet confirmed:
+  a command sent from the real phone reaching the PC and its answer coming back** (the original bug), and the adapter's behaviour under real load.
   `Deploy-Ibm.ps1` and `Deploy-Azure.ps1` have never been run against a real account (IBM's card check refused the sign-up), and the IBM free-tier numbers were not confirmed.
 - A command in flight when a relay goes over is lost (the phone sees a timeout and can send it again).
 - State is plaintext to the host. Do not put anything on a channel you would not give the host.
