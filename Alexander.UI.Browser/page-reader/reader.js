@@ -128,18 +128,30 @@ function alexanderRead(profile) {
 		for (let i = 0; i < lines.length; i++) {
 			const text = lines[i];
 			if (text.length > 130 || !TYPE.test(text)) continue;
-			if (MASK.test(text) || near(i + 1, 3).some((next) => /balance|available/i.test(next) && MONEY.test(next))) accountAt.push(i);
+			if (MASK.test(text) || near(i + 1, 3).some((next, offset) => /balance|available/i.test(next) && (MONEY.test(next) || MONEY.test(lines[i + 2 + offset] ?? "")))) accountAt.push(i);
+		}
+		// A labelled amount inside one account's lines: "Available balance $1,100.00" on one line, or the label and then the amount on the next.
+		function valueIn(block, pattern, exclude) {
+			for (let j = 0; j < block.length; j++) {
+				if (!pattern.test(block[j]) || (exclude && exclude.test(block[j]))) continue;
+				const next = block[j + 1];
+				const onNext = next !== undefined && next.replace(MONEY_ALL, "").replace(/[^A-Za-z]/g, "").length <= 3 ? money(next) : undefined;
+				const value = money(after(block[j], pattern)) ?? onNext;
+				if (value !== undefined) return value;
+			}
+			return undefined;
 		}
 		for (let k = 0; k < accountAt.length && out.accounts.length < 12; k++) {
 			const i = accountAt[k];
 			const stop = accountAt[k + 1] ?? lines.length;
 			const block = lines.slice(i, Math.min(stop, i + 5));
 			const name = lines[i].replace(MONEY_ALL, "").replace(/\s*\|\s*/g, " ").replace(/\s+/g, " ").trim();
-			const available = block.find((text) => /available/i.test(text) && MONEY.test(text));
-			const balance = block.find((text) => /(current|ledger|posted|total)?\s*balance/i.test(text) && !/available/i.test(text) && MONEY.test(text)) ?? block.find((text) => MONEY.test(text) && !/available/i.test(text));
+			const available = valueIn(block, /available/i);
+			let balance = valueIn(block, /balance/i, /available/i);
+			if (balance === undefined && available === undefined) balance = money(block.slice(0, 2).join(" "));
 			const entry = { name: name.slice(0, 60) };
-			if (balance) entry.balance = money(after(balance, /balance/i)) ?? money(balance);
-			if (available) entry.available = money(after(available, /available/i)) ?? money(available);
+			if (balance !== undefined) entry.balance = balance;
+			if (available !== undefined) entry.available = available;
 			if (!out.accounts.some((known) => known.name === entry.name)) out.accounts.push(entry);
 		}
 
