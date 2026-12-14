@@ -55,6 +55,10 @@ public interface IPanelHost {
 	// that its ☰ button in the tab bar shows or hides (every panel has one). See IPanelOutput.
 	IPanelOutput Output { get; }
 
+	// The commands of this panel's package (its Commands project): what the panel does, run the way
+	// a terminal runs them, and logged. Null for a panel that has no package.
+	IPanelCommands? Commands { get; }
+
 	// Asks the default AI client (/ai use), through the active command
 	// window's Shell: an instruction, and optionally input to work from
 	// (a previous step's output). Held to Alexander's limits and the

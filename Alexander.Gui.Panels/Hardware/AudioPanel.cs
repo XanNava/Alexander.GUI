@@ -64,15 +64,21 @@ public abstract class AudioPanelBase : PanelLogic {
 			Show(force: true);
 		};
 
-		note.Text = OperatingSystem.IsWindows()
-			? "Reading the audio devices (the first time takes a few seconds)..."
-			: "Reading the audio devices...";
-
 		timer = new DispatcherTimer { Interval = Every };
 		timer.Tick += (_, _) => Run(() => LookAsync(background: true));
 		timer.Start();
 
-		Run(() => LookAsync(background: false));
+		Run(FirstLookAsync);
+	}
+
+	// The first read of the devices (on Windows it can take a few seconds): the panel is in its loading state - greyed
+	// out, no input, the GUI's loading bar in the middle - until the devices are there.
+	private async Task FirstLookAsync() {
+		using var load = Host.Loading.Begin(OperatingSystem.IsWindows()
+			? "Reading the audio devices (the first time takes a few seconds)..."
+			: "Reading the audio devices...");
+
+		await LookAsync(background: false);
 	}
 
 	public override void Dispose() {

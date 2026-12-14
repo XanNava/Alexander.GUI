@@ -2,12 +2,17 @@ using System.Text.Json.Nodes;
 
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 
 namespace Alexander.Gui.Panels.Database;
 
 // The Table tab: the rows of the table in the Table box, a page at a time, in a TableView (Shared\TableView.cs:
 // the console panel's look - mono text, no lines, cells shaded in turn, thin rows - and the grey lines in the
 // header that widen, narrow and close a column).
+//   * The Active / Selected toggle at the left of the filter says which table the view shows when a bubble is clicked
+//     on the Visualizer: Selected - that table (the Table box follows, and so do the other tabs); Active - the one in
+//     the Table box stays and the bubble is only marked (DatabaseState.FollowSelected; the click is in
+//     DatabasePanel.Visualizer.cs).
 //   * Click a row to select it; Ctrl or Shift for several (the + Row, Edit row and Delete row
 //     buttons act on the selection). Click a column's name to sort by it.
 //   * Double-click any cell to change it in place, empty or not (Enter keeps it, Esc leaves it); a
@@ -25,7 +30,8 @@ public sealed partial class DatabasePanel {
 	private Button pageNext = null!;
 	private TextBlock pageInfo = null!;
 	private Border tableGridHost = null!;
-	private TextBlock tableHint = null!;
+	private ToggleButton viewActive = null!;
+	private ToggleButton viewSelected = null!;
 
 	private int rowOffset;
 	private int totalRows;
@@ -61,10 +67,13 @@ public sealed partial class DatabasePanel {
 		pageNext = Part<Button>("PageNext");
 		pageInfo = Part<TextBlock>("PageInfo");
 		tableGridHost = Part<Border>("TableGridHost");
-		tableHint = Part<TextBlock>("TableHint");
+		viewActive = Part<ToggleButton>("ViewActive");
+		viewSelected = Part<ToggleButton>("ViewSelected");
 
-		tableHint.Text = "Click a row to select it (Ctrl or Shift for several). Double-click any cell to change it. The arrow in front of a row opens what's attached to it. "
-			+ "Right-click a field to match it with another table. Click a column's name to sort by it. Drag the grey line in a header to resize its column; double-click it to fit or close it.";
+		// A click on either sets the mode (clicking the one that's on must not switch it off).
+		viewActive.Click += (_, _) => SetFollow(false);
+		viewSelected.Click += (_, _) => SetFollow(true);
+		ShowFollow();
 
 		rowFilter.TextChanged += async (_, _) => {
 			if (settingFilter) {
@@ -94,13 +103,32 @@ public sealed partial class DatabasePanel {
 		};
 	}
 
-	private IEnumerable<Control> TableControls() => [rowFilter, pagePrev, pageNext];
+	private IEnumerable<Control> TableControls() => [viewActive, viewSelected, rowFilter, pagePrev, pageNext];
+
+	// Which of the two the view is on shows as the one that's pressed in.
+	private void ShowFollow() {
+		viewActive.IsChecked = !state.FollowSelected;
+		viewSelected.IsChecked = state.FollowSelected;
+	}
+
+	// The toggle was clicked. Going to Selected takes up the bubble that was only marked while it was on Active.
+	private void SetFollow(bool selected) {
+		state.FollowSelected = selected;
+		Save();
+		ShowFollow();
+
+		if (selected && graphPick is { } marked) {
+			PickBubble(marked);
+		}
+		else {
+			Highlight();
+		}
+	}
 
 	private void StyleTable() {
 		var theme = Host.Theme;
 		tableGridHost.BorderBrush = theme.Border;
 		tableGridHost.Background = theme.Background;
-		tableHint.Foreground = theme.Muted;
 		pageInfo.Foreground = theme.Muted;
 
 		// The tables are drawn in the new colours: new views with a new look.
@@ -108,7 +136,7 @@ public sealed partial class DatabasePanel {
 		tableView = null;
 
 		if (themeApplied && info?.Exists == true) {
-			Do(ShowTabContentAsync, "Redrawing");
+			Do(() => ShowTabContentAsync(), "Redrawing");
 		}
 
 		themeApplied = true;
@@ -301,7 +329,7 @@ public sealed partial class DatabasePanel {
 			selectedIds.AddRange(view.Selected.Cast<long>());
 			UpdateButtons();
 
-			if (tab == "references") {
+			if (IsShown("references")) {
 				Do(RenderRowLinksAsync, "Showing the connections");
 			}
 		};

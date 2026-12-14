@@ -10,7 +10,8 @@ public enum DbPart {
 	Group,      // a group of tables (the concept or service they stand for together), or a heading of the database
 	Table,
 	Column,
-	Detail      // one line of information (a relation, a key link, when it was made)
+	Detail,     // one line of information (a relation, a key link, when it was made)
+	Worker      // a .wrk file: a worker, a grouping of its steps, versions, questions and what is left to do (FoldersPanel.Workers.cs)
 }
 
 // A database - or something it is made of - in the folder tree (a TreeViewNode's Content, next to FolderEntry).
@@ -30,6 +31,8 @@ public sealed class DbEntry(DbPart part, string label, string file, string? tabl
 	public string? Kind { get; set; }
 
 	public bool IsDatabase => Part == DbPart.Database;
+
+	public bool IsWorker => Part == DbPart.Worker;
 
 	public Task? Loading { get; set; }
 

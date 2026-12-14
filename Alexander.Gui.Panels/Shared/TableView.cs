@@ -237,6 +237,11 @@ internal sealed class TableView : Grid {
 	// What it does and how it's laid out: set these before Set.
 	public TableSelect Mode { get; set; } = TableSelect.None;
 	public bool Expandable { get; set; }
+
+	// Above 0: the view is as tall as its rows and what is open under them, up to this many pixels (it scrolls past that), and it
+	// follows them as rows open, close or change - instead of keeping the height it was first laid out with. For a table that sits
+	// where nothing gives it a height, and whose open rows hold buttons the user has to reach.
+	public double FitMaxHeight { get; set; }
 	public bool AddLine { get; set; }
 	public string? AddTip { get; set; }
 	public int SortColumn { get; set; } = -1;
@@ -314,10 +319,26 @@ internal sealed class TableView : Grid {
 		});
 
 		SizeChanged += (_, _) => {
-			if (ActualHeight > 40) {
+			if (FitMaxHeight <= 0 && ActualHeight > 40) {
 				inner.Height = Math.Max(60, ActualHeight - 20);
 			}
 		};
+
+		stack.SizeChanged += (_, _) => FitHeight();
+		headerSlot.SizeChanged += (_, _) => FitHeight();
+	}
+
+	// FitMaxHeight: the header and the rows (with what is open under them), but no more than that.
+	private void FitHeight() {
+		if (inner is null || FitMaxHeight <= 0) {
+			return;
+		}
+
+		var wanted = Math.Max(60, Math.Min(FitMaxHeight, headerSlot.ActualHeight + stack.ActualHeight + 2));
+
+		if (double.IsNaN(inner.Height) || Math.Abs(inner.Height - wanted) > 0.5) {
+			inner.Height = wanted;
+		}
 	}
 
 	public IReadOnlyList<TableRow> Rows => rows;

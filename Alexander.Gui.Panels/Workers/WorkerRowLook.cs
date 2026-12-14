@@ -7,7 +7,7 @@ using Microsoft.UI.Xaml.Media.Imaging;
 
 namespace Alexander.Gui.Panels.Workers;
 
-// A worker's own look in the Workers list: a colour of its own and/or a banner picture behind its row.
+// A worker's own look in the Workers list: a colour of its own, a banner picture behind its row and/or an icon.
 // Kept in the panel's saved state ("workers.looks", beside "workers.collapsed": the worker's full path,
 // lower case, to its look), NOT in the .wrk - so the file's format is untouched and older versions read it
 // as before. A banner picture is copied into %AppData%\Alexander\worker-banners (WorkerLooks) and only its
@@ -42,13 +42,26 @@ public sealed class WorkerRowLook {
 	// How much black goes over the picture so the text reads: 0 - 0.9.
 	public double Dim { get; set; } = 0.35;
 
+	// The worker's icon (WorkerIcons): null = none of its own (a sub-worker then takes its parent's), IconNone =
+	// none at all (a sub-worker that doesn't want its parent's), IconImage = a picture of its own (IconFile, kept
+	// in the banners folder like the banner picture), else the name of a theme whose icon.html draws it from
+	// IconSeed - the worker's name when the theme was picked, kept so a renamed worker keeps its picture.
+	public const string IconNone = "none";
+	public const string IconImage = "image";
+	public string? Icon { get; set; }
+	public string? IconSeed { get; set; }
+	public string? IconFile { get; set; }
+
+	// Also the icon of the folder the worker's .wrk is in, in the Storage panel's tree.
+	public bool IconForFolder { get; set; } = true;
+
 	public WorkerRowLook Copy() {
 		return (WorkerRowLook)MemberwiseClone();
 	}
 
-	// No colour and no picture: the worker has no look of its own (and nothing is kept for it).
+	// No colour, no picture, no icon: the worker has no look of its own (and nothing is kept for it).
 	public bool IsPlain() {
-		return string.IsNullOrWhiteSpace(Color) && string.IsNullOrEmpty(Image);
+		return string.IsNullOrWhiteSpace(Color) && string.IsNullOrEmpty(Image) && string.IsNullOrEmpty(Icon);
 	}
 
 	public static bool Same(WorkerRowLook? first, WorkerRowLook? second) {
@@ -59,7 +72,9 @@ public sealed class WorkerRowLook {
 		return first is not null && second is not null
 			&& string.Equals(first.Color, second.Color, StringComparison.OrdinalIgnoreCase)
 			&& string.Equals(first.Image, second.Image, StringComparison.OrdinalIgnoreCase)
-			&& first.Fit == second.Fit && first.Zoom == second.Zoom && first.X == second.X && first.Y == second.Y && first.Dim == second.Dim;
+			&& first.Fit == second.Fit && first.Zoom == second.Zoom && first.X == second.X && first.Y == second.Y && first.Dim == second.Dim
+			&& first.Icon == second.Icon && first.IconSeed == second.IconSeed && first.IconForFolder == second.IconForFolder
+			&& string.Equals(first.IconFile, second.IconFile, StringComparison.OrdinalIgnoreCase);
 	}
 }
 
@@ -132,9 +147,11 @@ internal static class WorkerLooks {
 		return name;
 	}
 
-	// A picture no worker uses any more goes (only that file: a failure to read the state must never clear the folder).
+	// A picture no worker uses any more (as a banner or as an icon) goes (only that file: a failure to read the
+	// state must never clear the folder).
 	public static void Release(string fileName, WorkerLooksState state) {
-		if (state.Workers.Values.Any(look => string.Equals(look.Image, fileName, StringComparison.OrdinalIgnoreCase))) {
+		if (state.Workers.Values.Any(look => string.Equals(look.Image, fileName, StringComparison.OrdinalIgnoreCase)
+			|| string.Equals(look.IconFile, fileName, StringComparison.OrdinalIgnoreCase))) {
 			return;
 		}
 
@@ -742,7 +759,8 @@ internal static class WorkerLookDialog {
 
 		return await host.ShowDialogAsync(dialog) switch {
 			ContentDialogResult.Primary => working,
-			ContentDialogResult.Secondary => new WorkerRowLook(),
+			// "Clear look" clears the colour and the banner; the icon has its own menu.
+			ContentDialogResult.Secondary => new WorkerRowLook { Icon = start.Icon, IconSeed = start.IconSeed, IconFile = start.IconFile, IconForFolder = start.IconForFolder },
 			_ => null
 		};
 	}

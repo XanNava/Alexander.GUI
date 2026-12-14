@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<docs>
+
+	<member name="GitCommands">
+		<summary>The Git panel's command package. <c>repo</c> reads which repository a folder is in; <c>show</c> only moves the panel's window to a folder.</summary>
+		<remarks>The repository is read from the <c>.git</c> folder itself, so no git program is needed.</remarks>
+	</member>
+
+	<member name="GitRepo">
+		<summary>A repository found from a folder inside it. <c>Name</c> comes from the remote's address, else the repository folder's name; <c>Commit</c> is HEAD's short id and is null for a repository with no commits.</summary>
+		<remarks>
+			<c>Find</c> looks at the folder and each folder above it for a <c>.git</c> folder, or a <c>.git</c> file as worktrees and submodules have, whose <c>gitdir:</c> line points at the real one.
+			A worktree keeps its config in the main repository's folder (<c>commondir</c>). The branch is the name in <c>HEAD</c>, or <c>(detached at ...)</c>; the commit is read from the branch's ref file, else from <c>packed-refs</c>.
+		</remarks>
+	</member>
+
+</docs>

@@ -1,0 +1,21 @@
+<!doctype html>
+<!-- The friend page's link handling, run by tests\Run-Tests.ps1 in a headless Chrome (nothing is sent anywhere). Made-up keys only.
+     It loads the real friend.js against the same markup as friend.html, then drives it. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>friend-link tests</title>
+</head>
+<body>
+<header id="bar"><h1 id="title"></h1><button id="menubtn" hidden></button><div id="menu" hidden></div></header>
+<div id="banner" hidden></div>
+<main id="view"></main>
+<p id="foot" class="note" hidden>The owner can see when this link is used, and from which address.</p>
+<div id="toast"></div>
+<pre id="out">running</pre>
+<script src="../web/friend.js" defer></script>
+<script src="../web/friend.menu.actions.js" defer></script>
+<script src="../web/friend.page.cards.js" defer></script>
+<script src="friend-link.js" defer></script>
+</body>
+</html>

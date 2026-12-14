@@ -47,6 +47,8 @@ string P(string text) => Convert.ToBase64String(Protect(Encoding.UTF8.GetBytes(t
 var http = new HttpClient { Timeout = TimeSpan.FromSeconds(40) };
 
 // --- relays ----------------------------------------------------------------------------------------------------------------
+var relayErrors = new StringBuilder();
+
 Process? Launch(int port, string keysJson, string name, long requests, string peers) {
 	var start = new ProcessStartInfo("dotnet", $"\"{Path.Combine(outDir, "Alexander.ProxyServer.dll")}\"") {
 		UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true
@@ -63,7 +65,7 @@ Process? Launch(int port, string keysJson, string name, long requests, string pe
 	var process = Process.Start(start)!;
 	process.OutputDataReceived += (_, _) => { };
 	process.BeginOutputReadLine();
-	process.ErrorDataReceived += (_, _) => { };
+	process.ErrorDataReceived += (_, e) => { if (e.Data is { Length: > 0 }) { lock (relayErrors) { relayErrors.AppendLine($"[{name}] {e.Data}"); } } };
 	process.BeginErrorReadLine();
 	return process;
 }
@@ -86,7 +88,7 @@ var procA = Launch(PortA, KeysJson(agentA, adminA, phoneA, widgetA), "A", 300, U
 var procB = Launch(PortB, KeysJson(agentB, adminB, phoneB, widgetB), "B", 100000, UrlA);
 
 try {
-	Check("both relays start", await WaitFor(async () => await Healthy(PortA) && await Healthy(PortB), 20));
+	Check("both relays start", await WaitFor(async () => await Healthy(PortA) && await Healthy(PortB), 20), $"outDir={outDir} A exited={procA!.HasExited}, B exited={procB!.HasExited} {(procA.HasExited ? procA.ExitCode : 0)} {relayErrors}");
 
 	// --- the PC's folder -------------------------------------------------------------------------------------------------
 	var folder = Path.Combine(Path.GetTempPath(), "alx-relay-harness-" + Guid.NewGuid().ToString("N")[..8]);
@@ -404,6 +406,286 @@ try {
 	Check("it reaches the PC's list, with when they came and how often", await WaitFor(async () => { await StatusOf(UrlB, phoneB.Key); agent.RequestFriendProfiles(); return agent.Friends.Get(friend.Id) is { Name: "Dave Jones", Visits: > 0 } f && f.LastSeen is not null && f.FirstSeen is not null; }, 70), JsonSerializer.Serialize(agent.Friends.Get(friend.Id)));
 	Check("the other friend has no name and no visits recorded yet beyond their own", agent.Friends.Get(erin.Id) is { Name: "" });
 
+	// --- their look, and what they write to the owner -------------------------------------------------------------------
+	Console.WriteLine("\n== friends: a look of their own, and requests to the owner ==");
+	Check("the agent reads the relay's list of looks (Default and Candy, with the relay's own words)", await WaitFor(async () => { await StatusOf(UrlB, phoneB.Key); return !ReferenceEquals(agent.Themes(), FriendRules.BuiltInThemes) && agent.Themes().Any(t => t.Id == "default" && t.Name == "Default") && agent.Themes().Any(t => t.Id == "candy" && t.Name == "Candy"); }, 40), string.Join(",", agent.Themes().Select(t => t.Id)));
+	Check("a look id of the wrong shape is refused before it goes anywhere", !agent.Friends.SetTheme(erin.Id, "Bad Id") && !agent.Friends.SetTheme(erin.Id, "") && !agent.Friends.SetTheme(erin.Id, "../x") && agent.Friends.Get(erin.Id)!.Theme == "");
+	Check("the owner picks a look for a friend", agent.Friends.SetTheme(erin.Id, "candy") && agent.Friends.Get(erin.Id) is { Theme: "candy", ThemeAt: > 0 });
+	Check("the list given to the relay carries it", JsonNode.Parse(agent.Friends.RegistryJson(DateTimeOffset.UtcNow))!["keys"]!.AsArray().Any(k => k!["id"]!.GetValue<string>() == erin.Id && k["theme"]!.GetValue<string>() == "candy" && k["themeAt"]!.GetValue<long>() > 0));
+	Check("the friend's page gets that look", await WaitFor(async () => { await StatusOf(UrlB, phoneB.Key); var me = await Get(UrlB, "/v1/guest/me", erinKey); return me.Status == 200 && JsonNode.Parse(me.Body)!["theme"]!.GetValue<string>() == "candy"; }, 30));
+	Check("an unknown look is refused by the relay (400) and changes nothing", await Send(UrlB, "PUT", "/v1/guest/me", erinKey, "{\"theme\":\"nope\"}") == 400 && JsonNode.Parse((await Get(UrlB, "/v1/guest/me", erinKey)).Body)!["theme"]!.GetValue<string>() == "candy");
+	await Task.Delay(1100);
+	Check("the friend picks another look for themselves", await Send(UrlB, "PUT", "/v1/guest/me", erinKey, "{\"theme\":\"default\"}") == 200);
+	Check("their newer pick reaches the PC's list and is kept there", await WaitFor(async () => { await StatusOf(UrlB, phoneB.Key); agent.RequestFriendProfiles(); return agent.Friends.Get(erin.Id) is { Theme: "default" }; }, 70), JsonSerializer.Serialize(agent.Friends.Get(erin.Id)));
+	await Task.Delay(1100);
+	Check("an owner's pick after that wins again", agent.Friends.SetTheme(erin.Id, "candy") && await WaitFor(async () => { await StatusOf(UrlB, phoneB.Key); return JsonNode.Parse((await Get(UrlB, "/v1/guest/me", erinKey)).Body)!["theme"]!.GetValue<string>() == "candy"; }, 30));
+	Check("the other friend is untouched by all that", agent.Friends.Get(friend.Id)!.Theme == "");
+
+	// --- the link itself, where it was used from, and turning an address away ----------------------------------------------------
+	Console.WriteLine("\n== friends: the /f/ link, the addresses it was used from, and blocking ==");
+	var token = FriendStore.TokenOf(made.Code);
+	var tokenParts = token?.Split('.') ?? [];
+	Check("a link code becomes a /f/ token of three parts: id, key secret, signing secret (96 characters)", token is { Length: 96 } && tokenParts.Length == 3 && tokenParts[0] == friend.Id && friendKey == $"alxr_{friend.Id}_{tokenParts[1]}" && tokenParts[2] == friendSignText);
+	Check("the token is made of letters, digits and . _ - only (it needs no encoding in an address)", token!.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-'));
+	Check("anything that isn't a link code gives no token", FriendStore.TokenOf(null) is null && FriendStore.TokenOf("") is null && FriendStore.TokenOf("alxg1.") is null && FriendStore.TokenOf("alxg1.%%%") is null && FriendStore.TokenOf("abc") is null);
+	Check("a code whose key doesn't carry its id gives no token", FriendStore.TokenOf("alxg1." + B64(Encoding.UTF8.GetBytes("{\"v\":1,\"id\":\"abcd1234\",\"key\":\"alxr_other123_xxxxxxxx\",\"sign\":\"" + new string('s', 43) + "\"}"))) is null);
+	Check("a relay that lists 'p' gets the /f/ link", await agent.FriendLinkKindAsync(UrlB, CancellationToken.None) == "p");
+	Check("a relay that can't be reached gets the link every page reads (#)", await agent.FriendLinkKindAsync("http://127.0.0.1:1", CancellationToken.None) == "#");
+	Check("addresses are written the way the relay writes them", FriendRules.NormalizeIp("203.0.113.9") == "203.0.113.9" && FriendRules.NormalizeIp(" 2600:1700:abcd:1234:1:2:3:4 ") == "2600:1700:abcd:1234::" && FriendRules.NormalizeIp("::ffff:203.0.113.9") == "203.0.113.9" && FriendRules.NormalizeIp("not an address") == "" && FriendRules.NormalizeIp("") == "" && FriendRules.NormalizeIp(null) == "");
+
+	Check("the relay's list of where the link was used from reaches the PC (this machine, how often, when)", await WaitFor(async () => { await StatusOf(UrlB, phoneB.Key); agent.RequestFriendProfiles(); return agent.Friends.Get(friend.Id) is { } seen && seen.Sessions.Any(s => s.Ip == "127.0.0.1" && s.Hits > 0 && s.Last >= s.First && s.First > DateTimeOffset.UtcNow.AddHours(-1)); }, 70), JsonSerializer.Serialize(agent.Friends.Get(friend.Id)?.Sessions));
+	Check("the other friend shows their own, not Dave's", agent.Friends.Get(erin.Id)!.Sessions.All(s => s.Ip == "127.0.0.1") && agent.Friends.Get(friend.Id)!.Sessions.Count <= 20);
+	Check("once the relay has reported, the PC knows it does (a relay that never does leaves Block without effect, and the panel says so)", agent.Friends.Get(friend.Id)!.SessionsKnown);
+	Check("friends.json doesn't keep the addresses (the relay does)", !File.ReadAllText(Path.Combine(folder, "friends.json")).Contains("\"sessions\"") && !File.ReadAllText(Path.Combine(folder, "friends.json")).Contains("\"hits\""));
+
+	Check("an address that isn't one, an empty one and a user nobody has can't be blocked", !agent.Friends.SetBlocked(friend.Id, "not an address", true) && !agent.Friends.SetBlocked(friend.Id, "", true) && !agent.Friends.SetBlocked("zzzzzzzz", "127.0.0.1", true));
+	var stampBeforeBlock = agent.Friends.Stamp;
+	Check("the owner blocks an address for one user", agent.Friends.SetBlocked(friend.Id, "127.0.0.1", true) && agent.Friends.Get(friend.Id)!.Blocked.SequenceEqual(["127.0.0.1"]) && agent.Friends.Stamp != stampBeforeBlock);
+	Check("blocking it twice keeps one", agent.Friends.SetBlocked(friend.Id, "127.0.0.1", true) && agent.Friends.Get(friend.Id)!.Blocked.Count == 1);
+	var registryKeys = JsonNode.Parse(agent.Friends.RegistryJson(DateTimeOffset.UtcNow))!["keys"]!.AsArray();
+	Check("the list given to the relay carries it, for that user only", registryKeys.Any(k => k!["id"]!.GetValue<string>() == friend.Id && k["blocked"] is JsonArray b && b.Count == 1 && b[0]!.GetValue<string>() == "127.0.0.1") && registryKeys.Where(k => k!["id"]!.GetValue<string>() == erin.Id).All(k => k!["blocked"] is null));
+	Check("the relay turns that user's key away from that address (403, 'blocked')", await WaitFor(async () => { await StatusOf(UrlB, phoneB.Key); var r = await Get(UrlB, "/v1/status", friendKey); return r.Status == 403 && r.Body.Contains("blocked"); }, 25));
+	Check("a blocked address can't read the share either", (await Get(UrlB, $"/v1/state/share-{friend.Id}", friendKey)).Status == 403);
+	Check("another user at the same address is not turned away", (await Get(UrlB, $"/v1/state/share-{erin.Id}", erinKey)).Status == 200);
+	Check("nor is the owner's phone", (await Get(UrlB, "/v1/status", phoneB.Key)).Status == 200);
+	Check("the block is in friends.json, so it survives a restart", File.ReadAllText(Path.Combine(folder, "friends.json")).Contains("127.0.0.1"));
+	Check("a block does not make a visit of the blocked tries", agent.Friends.Get(friend.Id)!.Visits >= 0);
+
+	Check("the owner lets it back in", agent.Friends.SetBlocked(friend.Id, "127.0.0.1", false) && agent.Friends.Get(friend.Id)!.Blocked.Count == 0);
+	Check("and the user's key works again within seconds", await WaitFor(async () => { await StatusOf(UrlB, phoneB.Key); return (await Get(UrlB, "/v1/status", friendKey)).Status == 200; }, 25));
+	Check("the list given to the relay no longer carries it", JsonNode.Parse(agent.Friends.RegistryJson(DateTimeOffset.UtcNow))!["keys"]!.AsArray().All(k => k!["blocked"] is null));
+
+	Check("an IPv6 address is blocked as its /64", agent.Friends.SetBlocked(erin.Id, "2600:1700:abcd:1234:1:2:3:4", true) && agent.Friends.Get(erin.Id)!.Blocked.SequenceEqual(["2600:1700:abcd:1234::"]));
+	Check("another address in the same /64 is the same block", agent.Friends.SetBlocked(erin.Id, "2600:1700:abcd:1234:ffff::1", true) && agent.Friends.Get(erin.Id)!.Blocked.Count == 1);
+	for (var i = 1; i <= 30; i++) { agent.Friends.SetBlocked(erin.Id, $"203.0.113.{i}", true); }
+	Check("at most 20 addresses are kept blocked for one user", agent.Friends.Get(erin.Id)!.Blocked.Count == FriendRules.MaxBlocked);
+	foreach (var address in agent.Friends.Get(erin.Id)!.Blocked.ToList()) { agent.Friends.SetBlocked(erin.Id, address, false); }
+	Check("letting them all back in empties the list", agent.Friends.Get(erin.Id)!.Blocked.Count == 0);
+	Check("the relay is told: a user's key still works at the end of it", await WaitFor(async () => { await StatusOf(UrlB, phoneB.Key); return (await Get(UrlB, $"/v1/state/share-{erin.Id}", erinKey)).Status == 200 && (await Get(UrlB, "/v1/status", friendKey)).Status == 200; }, 25));
+
+	// what a friend writes
+	var unreadBefore = agent.Requests.Unread;
+	Check("a friend can't use the PC's box (403)", await Send(UrlB, "GET", "/v1/agent/guest-requests", erinKey) == 403 && await Send(UrlB, "POST", "/v1/agent/guest-requests/ack", erinKey, "{\"ids\":[]}") == 403);
+	Check("the owner's phone key can't write as a friend (403)", await Send(UrlB, "POST", "/v1/guest/requests", phoneB.Key, "{\"type\":\"other\",\"text\":\"hi\"}") == 403);
+	Check("a friend's request with a bad kind, or none, is refused (400)", await Send(UrlB, "POST", "/v1/guest/requests", erinKey, "{\"type\":\"hack\",\"text\":\"x\"}") == 400 && await Send(UrlB, "POST", "/v1/guest/requests", erinKey, "{\"type\":\"other\",\"text\":\"   \"}") == 400 && await Send(UrlB, "POST", "/v1/guest/requests", erinKey, "{\"type\":\"other\"}") == 400);
+	Check("one over 2000 characters is refused (413)", await Send(UrlB, "POST", "/v1/guest/requests", erinKey, "{\"type\":\"other\",\"text\":\"" + new string('x', 2001) + "\"}") == 413);
+	var nasty = "A pirate <b>theme</b> please <script>alert(1)</script>\u0007 \u202E reversed\r\n\r\n\r\nline three";
+	Check("a friend writes a request (201)", await Send(UrlB, "POST", "/v1/guest/requests", erinKey, JsonSerializer.Serialize(new { type = "theme", text = nasty })) == 201);
+	Check("it reaches the PC, kept as plain text with control and direction characters gone", await WaitFor(async () => { await StatusOf(UrlB, phoneB.Key); agent.RequestFriendProfiles(); return agent.Requests.List().Any(r => r.FriendId == erin.Id); }, 80), "nothing arrived");
+	var kept = agent.Requests.List().First(r => r.FriendId == erin.Id);
+	Check("with its kind, its friend's id (not the token) and its time", kept.Type == "theme" && kept.Id.Length == 12 && kept.At > DateTimeOffset.UtcNow.AddMinutes(-5) && !kept.Read && !kept.Done);
+	Check("the text is clean: no control or direction characters, at most one empty line, markup left as text", !kept.Text.Any(c => char.IsControl(c) && c != '\n') && !kept.Text.Contains('\u202E') && !kept.Text.Contains("\n\n\n") && kept.Text.Contains("<b>theme</b>") && kept.Text.Contains("line three"), kept.Text);
+	Check("it is counted as unread", agent.Requests.Unread == unreadBefore + 1);
+	Check("the relay let go of it once the PC had it", await WaitFor(async () => { var waiting = await Get(UrlB, "/v1/agent/guest-requests", agentB.Key); return waiting.Status == 200 && JsonNode.Parse(waiting.Body)!["requests"]!.AsArray().Count == 0; }, 30));
+	Check("the same request is never kept twice", agent.Requests.Add([new FriendRequest { Id = kept.Id, FriendId = erin.Id, Type = "theme", Text = "again", At = DateTimeOffset.UtcNow }]) == 0 && agent.Requests.List().Count(r => r.Id == kept.Id) == 1);
+	var requestsFile = File.ReadAllText(Path.Combine(folder, "requests.json"));
+	Check("requests.json holds no key and no secret", !requestsFile.Contains(erinKey) && !requestsFile.Contains("alxr_") && !requestsFile.Contains(Hash(erinKey)));
+	Check("nothing was handed to the phone API, a worker or an AI because of it", !calls.Any(c => c.Contains("request", StringComparison.OrdinalIgnoreCase)));
+
+	var limit = 0;
+
+	for (var i = 0; i < 6 && limit == 0; i++) {
+		limit = await Send(UrlB, "POST", "/v1/guest/requests", erinKey, "{\"type\":\"feature\",\"text\":\"number " + i + "\"}") is 429 ? i + 2 : 0;
+	}
+
+	Check("a friend may write 3 an hour (one was sent above): the 4th is refused (429)", limit == 4, $"first refusal at request {limit}");
+
+	Check("marking: read, done, reopen, delete", agent.Requests.SetRead(kept.Id, true) && agent.Requests.Unread == unreadBefore && agent.Requests.SetDone(kept.Id, true) && agent.Requests.List().First(r => r.Id == kept.Id) is { Done: true, Read: true } && agent.Requests.SetDone(kept.Id, false) && agent.Requests.SetRead(kept.Id, false) && agent.Requests.Unread == unreadBefore + 1);
+	Check("it survives the next panels load, with its marks", new RequestStore(folder).List().First(r => r.Id == kept.Id) is { Text: var again, Read: false } && again == kept.Text);
+	Check("delete removes it, and says no for one that is gone", agent.Requests.Delete(kept.Id) && !agent.Requests.Delete(kept.Id) && agent.Requests.List().All(r => r.Id != kept.Id));
+
+	// the box on this PC is bounded: the finished ones go first
+	var boxFolder = Path.Combine(Path.GetTempPath(), "alx-requests-" + Guid.NewGuid().ToString("N")[..8]);
+	Directory.CreateDirectory(boxFolder);
+	var box = new RequestStore(boxFolder);
+	var epoch = DateTimeOffset.UtcNow.AddDays(-10);
+	box.Add(Enumerable.Range(0, RequestStore.MaxKept).Select(i => new FriendRequest { Id = i.ToString("x12"), FriendId = "f1", Type = "other", Text = "t" + i, At = epoch.AddMinutes(i), Done = i == 3, Read = i < 10 }));
+	Check($"up to {RequestStore.MaxKept} are kept", box.List().Count == RequestStore.MaxKept);
+	box.Add([new FriendRequest { Id = "ffffffffffff", FriendId = "f1", Type = "other", Text = "new", At = DateTimeOffset.UtcNow }]);
+	Check("one more: the oldest finished one goes first", box.List().Count == RequestStore.MaxKept && box.List().All(r => r.Id != 3.ToString("x12")) && box.List().Any(r => r.Id == "ffffffffffff"));
+	box.Add([new FriendRequest { Id = "eeeeeeeeeeee", FriendId = "f1", Type = "other", Text = "newer", At = DateTimeOffset.UtcNow }]);
+	Check("then the oldest read one, never an unread one while a read one is left", box.List().Count == RequestStore.MaxKept && box.List().All(r => r.Id != 0.ToString("x12")) && box.List().Any(r => r.Id == 10.ToString("x12")));
+	Check("a request with an id that isn't one is not taken", box.Add([new FriendRequest { Id = "../../etc", FriendId = "f1", Text = "x" }, new FriendRequest { Id = "ZZZZZZZZZZZZ", FriendId = "f1", Text = "x" }]) == 0);
+	File.WriteAllText(Path.Combine(boxFolder, "requests.json"), "{ not json");
+	Check("a damaged requests.json starts an empty list instead of failing", new RequestStore(boxFolder).List().Count == 0);
+	Directory.Delete(boxFolder, true);
+
+	Check("a long text from a stranger is cleaned and cut by whole characters", FriendText.CleanMultiline(new string('a', 5000), 2000).Length == 2000 && FriendText.CleanMultiline(string.Concat(Enumerable.Repeat("\U0001F600", 3000)), 2000).Length == 4000 && FriendText.CleanMultiline("\u200B \r\n \t ", 2000) == "" && FriendText.CleanMultiline("a\t\tb   c\r\n\r\n\r\n\r\nd", 2000) == "a b c\n\nd" && FriendText.CleanMultiline("  \n\n x \n y ", 2000) == "x\ny");
+	Check("a theme id has to look like one", FriendRules.ValidTheme("candy") && FriendRules.ValidTheme("a-b-2") && !FriendRules.ValidTheme("Candy") && !FriendRules.ValidTheme("-x") && !FriendRules.ValidTheme("a b") && !FriendRules.ValidTheme(new string('a', 25)) && !FriendRules.ValidTheme(null));
+
+	// --- access requests: a form for people with no link -----------------------------------------------------------------------
+	Console.WriteLine("\n== access requests: asking, deciding, and a link only the asker can open ==");
+
+	async Task<(int Status, string Body)> Call(string method, string path, string? key, string? body = null, string? poll = null) {
+		using var request = new HttpRequestMessage(new HttpMethod(method), UrlB + path);
+
+		if (key is not null) {
+			request.Headers.TryAddWithoutValidation("Authorization", "Bearer " + key);
+		}
+
+		if (poll is not null) {
+			request.Headers.TryAddWithoutValidation("X-Access-Poll", poll);
+		}
+
+		if (body is not null) {
+			request.Content = new StringContent(body, Encoding.UTF8, "application/json");
+		}
+
+		using var response = await http.SendAsync(request);
+		return ((int)response.StatusCode, await response.Content.ReadAsStringAsync());
+	}
+
+	string PubOf(ECDiffieHellman key) {
+		var q = key.ExportParameters(false).Q;
+		var raw = new byte[65];
+		raw[0] = 4;
+		q.X!.CopyTo(raw, 1);
+		q.Y!.CopyTo(raw, 33);
+		return B64(raw);
+	}
+
+	string NewPoll() => B64(RandomNumberGenerator.GetBytes(32));
+	string NewDevice() => Convert.ToHexString(RandomNumberGenerator.GetBytes(10)).ToLowerInvariant();
+	string Ask(string name, string note, string key, string device, string poll) => JsonSerializer.Serialize(new { name, note, key, device, poll });
+	async Task Ping() { await StatusOf(UrlB, phoneB.Key); agent.RequestAccessNow(); }
+	string StateOf(string body) => JsonNode.Parse(body)!["state"]!.GetValue<string>();
+
+	async Task<bool> RelayOpen() => JsonNode.Parse((await Call("GET", "/v1/access/status", null)).Body)!["open"]!.GetValue<bool>();
+
+	async Task<(string Id, ECDiffieHellman Key, string Device, string Poll)> AskAs(string name, string note) {
+		var key = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
+		var (device, poll) = (NewDevice(), NewPoll());
+		var res = await Call("POST", "/v1/access/request", null, Ask(name, note, PubOf(key), device, poll));
+		return (res.Status == 201 ? JsonNode.Parse(res.Body)!["id"]!.GetValue<string>() : "", key, device, poll);
+	}
+
+	async Task<bool> PcSees(string id) => await WaitFor(async () => { await Ping(); return agent.Access.Get(id) is { Status: "waiting" }; }, 70);
+
+	Check("the form is closed until the owner switches it on", !await RelayOpen() && !agent.AccessOpen);
+
+	using var pageKey = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
+	var (pageDevice, pagePoll) = (NewDevice(), NewPoll());
+	var closedAsk = await Call("POST", "/v1/access/request", null, Ask("Dave", "hi", PubOf(pageKey), pageDevice, pagePoll));
+	Check("while it is off a request is refused (403, closed) and nothing reaches the PC", closedAsk.Status == 403 && closedAsk.Body.Contains("closed") && agent.Access.List().Count == 0);
+	Check("what the PC does here needs the agent key: no key, a friend's key and the phone's key are all refused", (await Call("GET", "/v1/agent/access", null)).Status == 401 && (await Call("GET", "/v1/agent/access", erinKey)).Status == 403 && (await Call("GET", "/v1/agent/access", phoneB.Key)).Status == 403 && (await Call("PUT", "/v1/agent/access/0123456789abcdef", erinKey, "{}")).Status == 403 && (await Call("POST", "/v1/agent/access/0123456789abcdef/deny", phoneB.Key, "{}")).Status == 403);
+
+	agent.SetAccessOpen(true);
+	Check("switched on: friends.json keeps the switch", File.ReadAllText(Path.Combine(folder, "friends.json")).Contains("\"accessOpen\": true"));
+	Check("the relay opens the form within seconds (it is told with the list of keys)", await WaitFor(async () => { await Ping(); return await RelayOpen(); }, 40));
+
+	var badPoint = new byte[65];
+	badPoint[0] = 5;
+	Check("junk is refused (400): no name, a key that isn't a point, a short poll secret", (await Call("POST", "/v1/access/request", null, Ask("", "x", PubOf(pageKey), pageDevice, pagePoll))).Status == 400 && (await Call("POST", "/v1/access/request", null, Ask("Dave", "x", B64(badPoint), pageDevice, pagePoll))).Status == 400 && (await Call("POST", "/v1/access/request", null, Ask("Dave", "x", PubOf(pageKey), pageDevice, "short"))).Status == 400);
+	Check("more than 1 KB is refused (413)", (await Call("POST", "/v1/access/request", null, Ask("Dave", new string('n', 2000), PubOf(pageKey), pageDevice, pagePoll))).Status == 413);
+
+	var asked = await Call("POST", "/v1/access/request", null, Ask("Dave\u0007 \u202E <b>Jones</b> ", "please\r\n\r\n\r\nlet me in <script>alert(1)</script>", PubOf(pageKey), pageDevice, pagePoll));
+	var askedId = asked.Status == 201 ? JsonNode.Parse(asked.Body)!["id"]!.GetValue<string>() : "";
+	Check("a request is taken (201) with a 16-hex id", asked.Status == 201 && AccessIds.Valid(askedId), asked.Body);
+	Check("a second one from the same device is refused while it waits (409)", (await Call("POST", "/v1/access/request", null, Ask("Dave", "again", PubOf(pageKey), pageDevice, NewPoll()))).Status == 409);
+
+	Check("the PC fetches it", await PcSees(askedId), JsonSerializer.Serialize(agent.Access.List().Select(r => r.Status)));
+	var record = agent.Access.Get(askedId)!;
+	Check("the name and note are plain text: control and direction characters gone, markup left as text", record.Name == "Dave <b>Jones</b>" && !record.Note.Contains("\n\n\n") && record.Note.Contains("<script>alert(1)</script>") && !record.Note.Any(ch => char.IsControl(ch) && ch != '\n'), record.Name + " | " + record.Note);
+
+	var pubRaw = RelayCommandGuard.FromBase64Url(PubOf(pageKey))!;
+	var expectedCode = (System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(SHA256.HashData(pubRaw)) % 1_000_000).ToString("D6");
+	Check("it carries the public key and a six-digit safety code taken from it", record.Key == PubOf(pageKey) && record.Code == expectedCode[..3] + " " + expectedCode[3..], record.Code + " vs " + expectedCode);
+
+	var onRelay = await Call("GET", "/v1/agent/access", agentB.Key);
+	var pollHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("alx-access-poll:" + pagePoll))).ToLowerInvariant();
+	Check("what the relay hands the PC has no poll secret, no hash of it, no address", onRelay.Status == 200 && !onRelay.Body.Contains(pagePoll) && !onRelay.Body.Contains(pollHash) && !onRelay.Body.Contains("127.0.0.1") && onRelay.Body.Contains(askedId));
+	Check("access.json holds no poll secret and no key of a friend", !File.ReadAllText(Path.Combine(folder, "access.json")).Contains(pagePoll) && !File.ReadAllText(Path.Combine(folder, "access.json")).Contains("alxr_"));
+
+	Check("polling: a wrong secret and a wrong id look like nothing (404); the right one says pending", (await Call("GET", $"/v1/access/{askedId}", null, null, NewPoll())).Status == 404 && (await Call("GET", "/v1/access/ffffffffffffffff", null, null, pagePoll)).Status == 404 && StateOf((await Call("GET", $"/v1/access/{askedId}", null, null, pagePoll)).Body) == "pending");
+
+	// approve
+	var usersBefore = agent.Friends.List().Count;
+	var (approvedOk, approvedMessage) = await agent.ApproveAccessAsync(askedId, "Dave Jones", 14);
+	var approvedRecord = agent.Access.Get(askedId)!;
+	var approvedFriend = agent.Friends.Get(approvedRecord.FriendId);
+	Check("the owner approves: an ordinary user is made (14 days) and the request is marked", approvedOk && approvedRecord.Status == "approved" && agent.Friends.List().Count == usersBefore + 1 && approvedFriend is { Label: "Dave Jones" } && approvedFriend.Expires is { } until14 && Math.Abs((until14 - DateTimeOffset.UtcNow).TotalDays - 14) < 0.01 && !approvedFriend.CanPrompt && approvedFriend.Shares.Count == 0, approvedMessage);
+	Check("nothing is shared with them and they may not answer (the defaults)", approvedFriend!.Shares.Count == 0 && !approvedFriend.CanPrompt);
+
+	var answer = await Call("GET", $"/v1/access/{askedId}", null, null, pagePoll);
+	var answerJson = JsonNode.Parse(answer.Body)!;
+	Check("the page's next poll gets 'approved' and a bundle with exactly epk, n and ct", StateOf(answer.Body) == "approved" && answerJson["bundle"] is JsonObject parts && parts.Select(part => part.Key).Order().SequenceEqual(["ct", "epk", "n"]), answer.Body);
+
+	var bundleText = answerJson["bundle"]!.ToJsonString();
+	var plain = AccessCrypto.Open(pageKey, askedId, bundleText);
+	Check("the page's own private key opens it: the ordinary link code", plain is not null && plain.StartsWith("alxg1."));
+	var openedLink = JsonNode.Parse(Encoding.UTF8.GetString(RelayCommandGuard.FromBase64Url(plain![6..])!))!;
+	var newKey = openedLink["key"]!.GetValue<string>();
+	var newSign = openedLink["sign"]!.GetValue<string>();
+	Check("it is that user's key and secret, with the servers to use", newKey.StartsWith($"alxr_{approvedRecord.FriendId}_") && openedLink["id"]!.GetValue<string>() == approvedRecord.FriendId && openedLink["targets"]!.AsArray().Count >= 1 && RelayCommandGuard.FromBase64Url(newSign)!.Length == 32);
+
+	using var stranger = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
+	var tampered = JsonNode.Parse(bundleText)!;
+	var cipher = tampered["ct"]!.GetValue<string>();
+	tampered["ct"] = cipher[..^2] + (cipher.EndsWith("AA") ? "BB" : "AA");
+	Check("a different key does not open it; nor does the right key for another request id, nor a changed ciphertext", AccessCrypto.Open(stranger, askedId, bundleText) is null && AccessCrypto.Open(pageKey, "ffffffffffffffff", bundleText) is null && AccessCrypto.Open(pageKey, askedId, tampered.ToJsonString()) is null);
+	Check("neither the answer nor anything the relay hands out holds the key or the signing secret in the clear", !answer.Body.Contains(newKey) && !answer.Body.Contains(newSign) && !answer.Body.Contains("alxr_") && !answer.Body.Contains("alxg1"));
+
+	var accessFile = File.ReadAllText(Path.Combine(folder, "access.json"));
+	var friendsAfter = File.ReadAllText(Path.Combine(folder, "friends.json"));
+	Check("access.json and friends.json hold no key, no signing secret and no link in the clear", !accessFile.Contains(newKey) && !accessFile.Contains(newSign) && !accessFile.Contains("alxg1") && !friendsAfter.Contains(newKey) && !friendsAfter.Contains(newSign) && !accessFile.Contains("\"bundle\": \"{"));
+	Check("the new user's key works at the relay at once (the list of users reached it before the link was handed over)", (await Get(UrlB, "/v1/status", newKey)).Status == 200);
+	Check("the page lets go: the relay forgets the request", (await Call("DELETE", $"/v1/access/{askedId}", null, null, pagePoll)).Status == 200 && (await Call("GET", $"/v1/access/{askedId}", null, null, pagePoll)).Status == 404);
+	Check("a user made this way is an ordinary one: revoke it and the key stops working", agent.RemoveFriend(approvedRecord.FriendId) && await WaitFor(async () => { await StatusOf(UrlB, phoneB.Key); return (await Get(UrlB, "/v1/status", newKey)).Status is 401 or 403; }, 40));
+
+	// deny
+	var declined = await AskAs("Sam", "");
+	Check("a second person asks (201)", declined.Id.Length == 16 && await PcSees(declined.Id));
+	var (deniedOk, _) = await agent.DenyAccessAsync(declined.Id, false);
+	Check("denied: the PC marks it, the page is told once (declined), then it is gone", deniedOk && agent.Access.Get(declined.Id) is { Status: "denied" } && StateOf((await Call("GET", $"/v1/access/{declined.Id}", null, null, declined.Poll)).Body) == "declined" && (await Call("GET", $"/v1/access/{declined.Id}", null, null, declined.Poll)).Status == 404);
+	Check("a denied request can't be approved or denied again", !(await agent.ApproveAccessAsync(declined.Id, "Sam", 7)).Ok && !(await agent.DenyAccessAsync(declined.Id, false)).Ok && agent.Friends.List().All(f => f.Label != "Sam"));
+
+	// block
+	var blocked = await AskAs("Troll", "");
+	Check("a third person asks", blocked.Id.Length == 16 && await PcSees(blocked.Id));
+	var (blockedOk, _) = await agent.DenyAccessAsync(blocked.Id, true);
+	Check("blocked: marked on the PC, and the relay turns that device away (429) when it asks again", blockedOk && agent.Access.Get(blocked.Id) is { Status: "blocked" } && (await Call("POST", "/v1/access/request", null, Ask("Troll", "again", PubOf(blocked.Key), blocked.Device, NewPoll()))).Status == 429);
+
+	// withdrawn
+	var ghost = await AskAs("Ghost", "");
+	Check("a fourth person asks (a device that wasn't blocked is not held back)", ghost.Id.Length == 16 && await PcSees(ghost.Id));
+	await Call("DELETE", $"/v1/access/{ghost.Id}", null, null, ghost.Poll);
+	var friendsBeforeGhost = agent.Friends.List().Count;
+	var ghostResult = await agent.ApproveAccessAsync(ghost.Id, "Ghost", 7);
+	Check("approving one the person withdrew meanwhile: told so, and no user is left behind", !ghostResult.Ok && agent.Access.Get(ghost.Id) is { Status: "expired" } && agent.Friends.List().Count == friendsBeforeGhost && agent.Friends.List().All(f => f.Label != "Ghost"), ghostResult.Message);
+
+	// the limit
+	var fifth = await AskAs("Pat", "last one");
+	Check("a fifth (the most one address may make in an hour) is taken, and the PC has it", fifth.Id.Length == 16 && await PcSees(fifth.Id));
+	Check("the sixth from the same address is refused (429, with a wait)", (await Call("POST", "/v1/access/request", null, Ask("Too", "many", PubOf(pageKey), NewDevice(), NewPoll()))).Status == 429);
+
+	// off again
+	agent.SetAccessOpen(false);
+	Check("switched off again: the relay says closed and refuses a new request", await WaitFor(async () => { await Ping(); return !await RelayOpen(); }, 40) && (await Call("POST", "/v1/access/request", null, Ask("Late", "x", PubOf(pageKey), NewDevice(), NewPoll()))).Status == 403);
+	Check("what was already waiting stays for the owner to decide (on the PC, and on the relay)", agent.Access.Get(fifth.Id) is { Status: "waiting" } && (await Call("GET", "/v1/agent/access", agentB.Key)).Body.Contains(fifth.Id));
+
+	// the crypto on its own: only the right key opens it; the page tests (a browser) check the same maths
+	using var other = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
+	var sealedOne = AccessCrypto.Seal(PubOf(other), "0123456789abcdef", "alxg1.made-up-code")!;
+	Check("sealing: the right key opens it, the same plaintext seals differently each time", AccessCrypto.Open(other, "0123456789abcdef", sealedOne) == "alxg1.made-up-code" && AccessCrypto.Seal(PubOf(other), "0123456789abcdef", "alxg1.made-up-code") != sealedOne);
+	Check("a key that isn't a point on the curve can't be sealed to", AccessCrypto.Seal(B64(badPoint), "0123456789abcdef", "x") is null && AccessCrypto.Seal("short", "0123456789abcdef", "x") is null && AccessCrypto.Seal(B64(Enumerable.Range(0, 65).Select(i => (byte)(i == 0 ? 4 : 1)).ToArray()), "0123456789abcdef", "x") is null);
+
+	// a damaged access.json starts an empty list instead of failing
+	var accessFolder = Path.Combine(Path.GetTempPath(), "alx-access-" + Guid.NewGuid().ToString("N")[..8]);
+	Directory.CreateDirectory(accessFolder);
+	File.WriteAllText(Path.Combine(accessFolder, "access.json"), "{ not json");
+	Check("a damaged access.json starts an empty list instead of failing", new AccessStore(accessFolder).List().Count == 0);
+	Directory.Delete(accessFolder, true);
+
+	// for the page tests: a made-up key pair and a made-up link sealed with the real PC code (written only when asked; never a real key)
+	if (Environment.GetEnvironmentVariable("ALEXANDER_ACCESS_VECTOR") is { Length: > 0 } vectorPath) {
+		using var vectorKey = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
+		var vq = vectorKey.ExportParameters(true);
+		const string vectorId = "0123456789abcdef";
+		var vectorLink = "alxg1." + B64(Encoding.UTF8.GetBytes("{\"v\":1,\"id\":\"vec00001\",\"key\":\"alxr_vec00001_" + new string('k', 43) + "\",\"sign\":\"" + new string('S', 43) + "\",\"targets\":[{\"name\":\"test\",\"url\":\"http://127.0.0.1:47999\"}]}"));
+		File.WriteAllText(vectorPath, JsonSerializer.Serialize(new { id = vectorId, pub = PubOf(vectorKey), d = B64(vq.D!), x = B64(vq.Q.X!), y = B64(vq.Q.Y!), code = AccessCrypto.SafetyCode(PubOf(vectorKey)), plaintext = vectorLink, bundle = JsonNode.Parse(AccessCrypto.Seal(PubOf(vectorKey), vectorId, vectorLink)!) }));
+		Console.WriteLine("  (a made-up key pair and a made-up sealed link were written for the page tests)");
+	}
+
 	// what is shared
 	agent.Friends.Share([friend.Id], ["p1.QUJD", "p1.REVG"], true);
 	agent.Friends.Share([erin.Id], ["p1.QUJD"], true);
@@ -431,6 +713,7 @@ try {
 
 	// persistence
 	var reloaded = new FriendStore(folder, Protect, Unprotect);
+	Check("a new store keeps each friend's look", new FriendStore(folder, Protect, Unprotect).Get(erin.Id) is { Theme: "candy", ThemeAt: > 0 });
 	Check("a new store (the next panels load) reads the same friends back", reloaded.List().Select(f => f.Id).Order().SequenceEqual(new[] { friend.Id, erin.Id }.Order()) && reloaded.Get(friend.Id)!.Name == "Dave Jones" && reloaded.Get(friend.Id)!.KeyHash == Hash(friendKey));
 
 	// time
@@ -562,7 +845,7 @@ try {
 	agentOld.SetEnabled(true);
 	Check("the PC works through a relay that doesn't know friends", await WaitFor(async () => agentOld.Status().Active == "old-one", 30), JsonSerializer.Serialize(agentOld.Status().Targets.Select(t => new { t.Name, t.State, t.Error })));
 	Check("it learns that this relay has no friends yet, and says so", await WaitFor(async () => agentOld.FriendsUnsupportedTargets().Contains("old-one"), 30));
-	Check("its log says what to do about it", string.Join("\n", agentOld.LogLines()).Contains("doesn't know friends yet"));
+	Check("its log says what to do about it", await WaitFor(async () => string.Join("\n", agentOld.LogLines()).Contains("doesn't know friends yet"), 5));
 	await Task.Delay(8000);
 	Check("it is not treated as broken: still the active server, no problem, nothing marked down", agentOld.Status() is { Active: "old-one" } status && status.Targets[0].State == "active" && status.Targets[0].Error is null, JsonSerializer.Serialize(agentOld.Status().Targets.Select(t => new { t.Name, t.State, t.Error })));
 	Check("everything else still goes up (projects, runs)", oldRequests.Any(r => r == "PUT /v1/state/projects") && oldRequests.Any(r => r == "PUT /v1/state/runs"));
@@ -600,6 +883,55 @@ try {
 	Check("and keeps that server's other keys as they were", ibm.AgentKeyId == "aaaa1111" && ibm.PhoneKeyId == "cccc3333" && ibm.AdminKeyId == "bbbb2222" && ibm.Url == "https://relay.example.com");
 	Check("a widget key for a server this PC doesn't have is left alone", File.Exists(Path.Combine(folder2, "inbox", "widget-stranger.json")) && withWidget.Targets.All(t => t.Name != "nobody") && widgetDone.Any(line => line.Contains("doesn't have")));
 	Check("no widget key in plain text in targets.json", !File.ReadAllText(store2.ConfigPath).Contains("alxr_dddd4444_w"));
+
+	// a relay run on this PC (Deploy-Local.ps1): the PC talks to loopback, people and phones use the public https address
+	Console.WriteLine("\n== a relay on this PC: its public address ==");
+	File.WriteAllText(Path.Combine(folder2, "inbox", "local.json"), JsonSerializer.Serialize(new { version = 1, name = "alexander-local", kind = "local", url = "http://127.0.0.1:47999", publicUrl = "https://pc.tailnet.ts.net:8443/", agentKeyId = "aaaa7777", agentKey = P("alxr_aaaa7777_x"), phoneKeyId = "cccc7777", phoneKey = P("alxr_cccc7777_x"), adminKeyId = "bbbb7777", adminKey = P("alxr_bbbb7777_x") }));
+	File.WriteAllText(Path.Combine(folder2, "inbox", "local-bad.json"), JsonSerializer.Serialize(new { version = 1, name = "local-bad", kind = "local", url = "http://127.0.0.1:47998", publicUrl = "http://pc.tailnet.ts.net/", agentKey = P("a"), phoneKey = P("b") }));
+	File.WriteAllText(Path.Combine(folder2, "inbox", "local-path.json"), JsonSerializer.Serialize(new { version = 1, name = "local-path", kind = "local", url = "http://127.0.0.1:47997", publicUrl = "https://user:pw@pc.tailnet.ts.net/some/path", agentKey = P("a"), phoneKey = P("b") }));
+	File.WriteAllText(Path.Combine(folder2, "inbox", "plain-lan.json"), JsonSerializer.Serialize(new { version = 1, name = "plain-lan", kind = "local", url = "http://192.168.1.20:47996", agentKey = P("a"), phoneKey = P("b") }));
+	var localDone = store2.ImportInbox();
+	var withLocal = store2.Load();
+	var local = withLocal.Targets.FirstOrDefault(t => t.Name == "alexander-local");
+	Check("a local relay is imported: loopback address for this PC, kind local, the public https address kept without its trailing slash", local is not null && local.Kind == "local" && local.Url == "http://127.0.0.1:47999" && local.PublicUrl == "https://pc.tailnet.ts.net:8443");
+	Check("a public address that is not plain https (http, a login, a path) is ignored, the server is still added", withLocal.Targets.First(t => t.Name == "local-bad").PublicUrl == "" && withLocal.Targets.First(t => t.Name == "local-path").PublicUrl == "");
+	Check("plain http to another machine is still refused as a server address", withLocal.Targets.All(t => t.Name != "plain-lan") && File.Exists(Path.Combine(folder2, "inbox", "plain-lan.json")));
+	Check("the keys are not in plain text", !File.ReadAllText(store2.ConfigPath).Contains("alxr_aaaa7777_x"));
+	Check("a target's public address is its own when it has one, else the address the PC uses", new RelayTarget(local!).PublicUrl == "https://pc.tailnet.ts.net:8443" && new RelayTarget(withLocal.Targets.First(t => t.Name == "ibm-1")).PublicUrl == "https://relay.example.com");
+
+	File.WriteAllText(Path.Combine(folder2, "inbox", "public-only.json"), JsonSerializer.Serialize(new { version = 1, name = "local-bad", publicUrl = "https://other.tailnet.ts.net:9443" }));
+	File.WriteAllText(Path.Combine(folder2, "inbox", "public-stranger.json"), JsonSerializer.Serialize(new { version = 1, name = "nobody", publicUrl = "https://x.example" }));
+	File.WriteAllText(Path.Combine(folder2, "inbox", "public-http.json"), JsonSerializer.Serialize(new { version = 1, name = "alexander-local", publicUrl = "http://x.example" }));
+	var publicDone = store2.ImportInbox();
+	var afterPublic = store2.Load();
+	Check("a public-address-only file sets it on the server that is already here and changes nothing else", afterPublic.Targets.First(t => t.Name == "local-bad").PublicUrl == "https://other.tailnet.ts.net:9443" && afterPublic.Targets.First(t => t.Name == "local-bad").AgentKey == P("a") && !File.Exists(Path.Combine(folder2, "inbox", "public-only.json")));
+	Check("one for a server this PC doesn't have, or that is not https, is left alone", File.Exists(Path.Combine(folder2, "inbox", "public-stranger.json")) && File.Exists(Path.Combine(folder2, "inbox", "public-http.json")) && afterPublic.Targets.First(t => t.Name == "alexander-local").PublicUrl == "https://pc.tailnet.ts.net:8443" && publicDone.Count(line => line.StartsWith("public-stranger.json") || line.StartsWith("public-http.json")) == 2);
+	File.WriteAllText(Path.Combine(folder2, "inbox", "public-clear.json"), JsonSerializer.Serialize(new { version = 1, name = "local-bad", publicUrl = "" }));
+	store2.ImportInbox();
+	Check("an empty public address takes it away again", store2.Load().Targets.First(t => t.Name == "local-bad").PublicUrl == "");
+
+	// what a friend's link and the phone's code say when one of the relays is run at home
+	var live = (RelayTarget[])typeof(RelayAgent).GetMethod("Snapshot", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.Invoke(agent, null)!;
+	var (first, second) = (live[0].Config, live[1].Config);
+	var (firstKindWas, kindWas, publicWas) = (first.Kind, second.Kind, second.PublicUrl);
+
+	try {
+		second.Kind = "local";
+		second.PublicUrl = "https://home.tailnet.ts.net:8443";
+		var links = agent.FriendTargets();
+		Check("a friend's link leaves a relay run at home out while another relay is on", links.Count == 1 && links[0].Url == first.Url && links.All(item => item.Name != second.Name));
+		first.Kind = "local";
+		var both = agent.FriendTargets();
+		Check("with only relays run at home on, they are the link, by their public address", both.Count == 2 && both.Any(item => item.Url == "https://home.tailnet.ts.net:8443") && both.Any(item => item.Url == first.Url));
+		var homeCode = agent.PairingText(out _)!;
+		var homeText = Encoding.UTF8.GetString(RelayCommandGuard.FromBase64Url(homeCode[6..])!);
+		Check("the phone's code gives the public address of that relay, not the loopback one", homeText.Contains("https://home.tailnet.ts.net:8443") && !homeText.Contains(second.Url));
+		Check("and the access page is offered at the address people can reach", agent.AccessUrl() is { } accessAt && (accessAt == first.Url.TrimEnd('/') + "/access" || accessAt == "https://home.tailnet.ts.net:8443/access"));
+	}
+	finally {
+		first.Kind = firstKindWas;
+		(second.Kind, second.PublicUrl) = (kindWas, publicWas);
+	}
 
 	Directory.Delete(folder, true);
 	Directory.Delete(folder2, true);

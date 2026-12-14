@@ -4,14 +4,27 @@
 // them, a way to answer the questions of those workers and let them carry on.
 //
 // What this page is, and isn't:
-//   - It holds ONE token (the link the owner gave: /friend#alxg1.<code>). The token can read one channel on the relay (the one the PC fills for
+//   - It holds ONE token (the link the owner gave: <relay>/f/<id>.<key>.<signing secret>, like a shared document's: whoever opens it is in. Links made
+//     before still open: /friend?k=alxg1.<code> and /friend#alxg1.<code>). The token can read one channel on the relay (the one the PC fills for
 //     this friend), say who they are (their name) and send the PC two kinds of signed request: "answers" and "carry on". The relay and the PC
 //     refuse everything else, whatever this page asks for. Nothing in this file is what keeps the owner's PC safe: it only asks nicely.
-//   - The code in the link never reaches a server (it is in the fragment) and is taken out of the address bar at once. The token is kept in
+//   - A /f/ link stays in the address bar, so reloading it, a bookmark or the history opens the page again even if the browser wiped what it keeps
+//     (iPhone Safari does that to a site left alone for a week). The token reaches the relay in the request line, like ?k= does (the relay never
+//     logs or caches a path or a query: Logging\RequestLog.cs, Cache-Control no-store); a #fragment link never left the browser. The token is also kept in
 //     this browser's local storage; the signing secret as a key the page can use but not read back (IndexedDB), where the browser allows it.
+//   - The owner sees the address each link is used from, and can turn one away (relay: GuestRules, "blocked"). The page then says so, plainly.
 //   - Everything that comes from the PC (worker names, output, questions) and everything that comes from a person (names) is shown with
 //     textContent, never as markup. Nothing here is inline (the CSP allows no inline script or style).
 //   - The name you type is only a label for the owner's list. It lets nobody in and keeps nobody out: the token does that.
+//   - The look of the page is a THEME: a folder of static files the relay ships (themes/<id>/theme.json + theme.css + theme.js), never anything a
+//     friend supplies. The owner picks one for each friend; a friend can pick their own in the menu (the newer pick wins, on the relay). A theme's
+//     script registers itself with FriendThemes.register(id, { render(ctx) }) and draws what the page shows; the worker cards themselves
+//     (ctx.card) stay this file's. "default" has no files at all: it is this page as it is.
+//   - A person with NO link can ask for one (access.js, "Request access"): their browser makes a key pair, the owner approves on the PC, and the
+//     link comes back encrypted to that browser's public key. Nothing secret is sent or shown; the words typed are plain text for the owner.
+//   - A friend can also write to the owner (menu: "Write to the owner"): a short text, kept on the relay until the PC fetches it. Nothing that
+//     is written is ever run, or given to an AI or a worker.
+//   - The page is three scripts that share one scope and run in this order (friend.html): friend.js (this file: the page's state, the link, the relay, what the PC put out), friend.menu.actions.js (themes, the name, writing to the owner, answering, the menu), friend.page.cards.js (drawing, asking for access, projects, start).
 
 const view = document.getElementById('view');
 const titleEl = document.getElementById('title');
@@ -19,6 +32,7 @@ const menuBtn = document.getElementById('menubtn');
 const menuEl = document.getElementById('menu');
 const banner = document.getElementById('banner');
 const toastEl = document.getElementById('toast');
+const foot = document.getElementById('foot');
 
 const STORE = 'alx.friend.v1';
 const enc = new TextEncoder();
@@ -27,9 +41,16 @@ const dec = new TextDecoder();
 const F = {
 	id: '', key: '', targets: [], signKey: null, canSign: false,
 	current: null, version: 0, at: null, data: null, name: null,
-	revoked: false, gen: 0, kick: null, wake: null, lastChange: 0, lastProbe: 0, probing: false,
+	revoked: false, blocked: false, gen: 0, kick: null, wake: null, lastChange: 0, lastProbe: 0, probing: false,
 	notice: '', noticeTimer: 0, toastTimer: 0, pending: false, busy: new Set(), linkError: ''
 };
+
+// Asking for access (no link saved): is the form open, what this browser already asked, what became of it.
+const A = { open: null, supported: false, mine: null, ended: '', error: '', busy: false, gen: 0, wake: null };
+
+const THEME_STORE = 'alx.friend.theme.v1';
+const Themes = { id: 'default', impl: new Map(), list: [], loading: '', assets: [] };
+const reducedMotion = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
 
 const drafts = new Map();      // what was typed and not sent yet (kept across redraws)
 const opened = new Set();      // which <details> are open (kept across redraws)
@@ -189,11 +210,49 @@ function validIdentity(id, key) {
 	return /^[a-z0-9]{4,12}$/.test(id || '') && typeof key === 'string' && key.startsWith(`alxr_${id}_`) && /^alxr_[A-Za-z0-9_-]{10,120}$/.test(key);
 }
 
+// The token of a /f/ link: <id>.<key secret>.<signing secret> (what the PC puts together from the same parts as the older code). The relay it is opened
+// from is the one it is for. Throws our own words, never the token: a link that was cut short says how much of it arrived.
+const TOKEN_LENGTH = 96;
+
+function parseToken(token) {
+	const parts = String(token || '').split('.');
+	const [id, secret, sign] = parts;
+
+	if (parts.length !== 3 || !/^[a-z0-9]{4,12}$/.test(id) || !/^[A-Za-z0-9_-]{10,100}$/.test(secret) || !/^[A-Za-z0-9_-]{43}$/.test(sign)) {
+		const length = String(token || '').length;
+
+		throw new Error(length > 0 && length < TOKEN_LENGTH - 8
+			? `That link is cut short: ${length} of its ${TOKEN_LENGTH} characters arrived. Open the whole link, or ask the owner to send it again.`
+			: 'That link is damaged. Ask the owner to send it again, and open the whole thing.');
+	}
+
+	const url = cleanUrl(location.origin);
+
+	if (!url) {
+		throw new Error("This address can't be used for a link.");
+	}
+
+	return { id, key: `alxr_${id}_${secret}`, sign, targets: [{ name: 'this', url }] };
+}
+
+// The code inside what the sealed answer to an access request holds (alxg1.…). People never see or type it any more; the page and the PC still use it
+// between them. A bare code that was broken over lines is put back together.
+function linkText(text) {
+	const raw = String(text || '').trim();
+
+	if (/alxg1\./.test(raw)) {
+		return raw;
+	}
+
+	const bare = raw.replace(/\s+/g, '');
+	return /^[A-Za-z0-9_-]{60,}$/.test(bare) ? 'alxg1.' + bare : raw;
+}
+
 function parseLink(text) {
 	const found = /alxg1\.([A-Za-z0-9_-]+)/.exec(text || '');
 
 	if (!found) {
-		throw new Error("That isn't the link the owner gave you. It ends in #alxg1.…");
+		throw new Error("That isn't the link the owner gave you. Open the whole link from their message.");
 	}
 
 	let bundle;
@@ -215,6 +274,14 @@ function parseLink(text) {
 
 async function accept(link) {
 	let weak = null;
+	let before = null;
+
+	try {
+		before = JSON.parse(localStorage.getItem(STORE) || 'null');
+	} catch {
+		before = null;
+	}
+
 	F.canSign = !!(window.crypto && crypto.subtle);
 
 	if (F.canSign) {
@@ -228,6 +295,31 @@ async function accept(link) {
 	}
 
 	localStorage.setItem(STORE, JSON.stringify({ v: 1, id: link.id, key: link.key, targets: link.targets, weak }));
+	return !(before && before.id === link.id && before.key === link.key); // false: the same link was already saved here
+}
+
+async function resume() {
+	if (document.activeElement && document.activeElement !== document.body) {
+		document.activeElement.blur(); // render() waits while somebody is typing
+	}
+
+	if (await load()) {
+		A.gen++;
+		A.mine = null;
+
+		if (window.FriendAccess) {
+			FriendAccess.finish().catch(() => {}); // a link is here now: a request this browser still had waiting is let go
+		}
+
+		F.revoked = false;
+		F.blocked = false;
+		F.name = null;
+		render();
+		loop();
+	} else {
+		render();
+		checkAccess().catch(() => {});
+	}
 }
 
 async function load() {
@@ -278,10 +370,11 @@ async function forget() {
 	} catch { /* nothing kept */ }
 
 	F.gen++;
-	Object.assign(F, { id: '', key: '', targets: [], signKey: null, current: null, version: 0, at: null, data: null, name: null, revoked: false });
+	Object.assign(F, { id: '', key: '', targets: [], signKey: null, current: null, version: 0, at: null, data: null, name: null, revoked: false, blocked: false });
 	drafts.clear();
 	opened.clear();
 	render();
+	checkAccess().catch(() => {});
 }
 
 // --- one call to one relay ----------------------------------------------------------------------------------
@@ -336,6 +429,10 @@ function classify(res) {
 		return 'over';
 	}
 
+	if (res.status === 403 && res.json && res.json.error === 'blocked') {
+		return 'blocked';
+	}
+
 	if (res.status === 401 && res.json && res.json.error) {
 		return 'rejected';
 	}
@@ -364,6 +461,10 @@ function note(target, kind, res) {
 	} else if (kind === 'rejected') {
 		target.rejected = true;
 		target.error = 'this link was turned off';
+	} else if (kind === 'blocked') {
+		target.rejected = true;
+		target.blocked = true;
+		target.error = 'this device was turned off';
 	}
 }
 
@@ -471,7 +572,7 @@ async function pollOnce() {
 	const kind = classify(res);
 	note(target, kind, res);
 
-	if (kind === 'rejected') {
+	if (kind === 'rejected' || kind === 'blocked') {
 		turnedOff();
 		return -1;
 	}
@@ -548,6 +649,7 @@ async function loop() {
 
 function turnedOff() {
 	F.revoked = true;
+	F.blocked = F.targets.some(target => target.blocked);
 	F.data = null;
 	banner.hidden = true;
 	render();
@@ -576,485 +678,3 @@ function paintBanner() {
 	banner.textContent = text;
 	banner.hidden = !text;
 }
-
-// --- who I am ------------------------------------------------------------------------------------------------
-
-async function me() {
-	const target = pick();
-
-	if (!target) {
-		return;
-	}
-
-	const res = await request(target, 'GET', '/v1/guest/me');
-
-	if (res.status === 200 && res.json && typeof res.json.name === 'string') {
-		F.name = res.json.name;
-		render();
-	}
-}
-
-async function saveName(name) {
-	const target = pick();
-
-	if (!target) {
-		throw new Error("Can't reach the relay right now.");
-	}
-
-	const res = await request(target, 'PUT', '/v1/guest/me', { body: { name } });
-
-	if (res.status === 200 && res.json && typeof res.json.name === 'string') {
-		F.name = res.json.name;
-		render();
-		return res.json.name;
-	}
-
-	if (res.status === 429) {
-		throw new Error('You changed your name a lot just now. Try again in a while.');
-	}
-
-	throw new Error((res.json && res.json.error) || "The name couldn't be saved.");
-}
-
-// --- answering (only when the owner allowed it) ------------------------------------------------------------
-
-async function sign(method, path, body) {
-	const ts = Math.floor(now() / 1000);
-	const nonce = b64u(crypto.getRandomValues(new Uint8Array(16)));
-	const hash = b64u(await crypto.subtle.digest('SHA-256', enc.encode(body)));
-	const sig = b64u(await crypto.subtle.sign('HMAC', F.signKey, enc.encode(`v1\n${ts}\n${nonce}\n${method}\n${path}\n\n${hash}`)));
-	return { method, path, query: '', body, nonce, ts, sig };
-}
-
-// A signed request for the PC, carried by the relay: only /v1/guest/... (the relay refuses anything else for this token).
-async function command(path, bodyObject) {
-	if (!F.signKey) {
-		throw new Error(F.canSign ? "This page has lost its signing key. Open the owner's link again." : "This page isn't on a secure (https) address, so it can't answer.");
-	}
-
-	await probeAll(true);
-	const target = F.targets.find(item => item.agent === true && !item.rejected && now() >= item.downUntil);
-
-	if (!target) {
-		throw new Error("The owner's PC isn't connected right now. Nothing was sent.");
-	}
-
-	const body = JSON.stringify(bodyObject);
-	const sent = await request(target, 'POST', '/v1/commands', { body: await sign('POST', path, body) });
-	const kind = classify(sent);
-	note(target, kind, sent);
-
-	if (sent.status !== 200 && sent.status !== 202) {
-		throw new Error(sent.status === 429 ? 'Too many just now. Wait a moment.' : (sent.json && sent.json.error) || "It couldn't be sent.");
-	}
-
-	const id = sent.json.id;
-	let deadline = now() + 75000;
-	let misses = 0;
-
-	// While nobody is looking the PC only checks for requests every so often: say so, and wait that long.
-	const age = target.agentAge == null ? null : target.agentAge + (now() - target.statusAt) / 1000;
-
-	if (age !== null && target.idlePollS > 0 && age > target.maxWaitS + 5) {
-		const eta = Math.max(0, target.idlePollS - age);
-
-		if (eta > 6) {
-			deadline = now() + (eta + 45) * 1000;
-			notify(`The owner's PC looks for requests about every ${target.idlePollS} s while nobody is here: up to ${Math.ceil(eta)} s.`);
-		}
-	}
-
-	while (now() < deadline) {
-		const wait = target.maxWaitS > 0 ? Math.min(target.maxWaitS, 15) : 0;
-		const res = await request(target, 'GET', `/v1/commands/${encodeURIComponent(id)}${wait ? `?wait=${wait}` : ''}`, { timeout: (wait + 10) * 1000 });
-		const outcome = classify(res);
-		note(target, outcome, res);
-
-		if (outcome !== 'ok') {
-			if (outcome !== 'down' || ++misses > 3) {
-				throw new Error('Lost touch while waiting for the answer. It may or may not have gone through: look again before sending it twice.');
-			}
-
-			await sleep(1500 * misses);
-			continue;
-		}
-
-		misses = 0;
-
-		if (res.status === 404) {
-			throw new Error('The relay no longer knows that request. Look again before sending it twice.');
-		}
-
-		const json = res.json || {};
-
-		if (json.state === 'done') {
-			if (json.status >= 200 && json.status < 300) {
-				return json.result || {};
-			}
-
-			throw new Error((json.result && json.result.error) || `The owner's PC said no (${json.status}).`);
-		}
-
-		if (json.state === 'expired') {
-			throw new Error("The owner's PC didn't pick that up in time. Nothing was sent.");
-		}
-
-		if (!wait) {
-			await sleep(1200);
-		}
-	}
-
-	throw new Error("The owner's PC is taking a long time. It may still go through: look again before sending it twice.");
-}
-
-async function send(w, carryOn) {
-	const key = `${w.id}`;
-
-	if (F.busy.has(key)) {
-		return;
-	}
-
-	const answers = w.questions.filter(q => !q.answer && (drafts.get(`${w.id}:${q.c}:${q.i}`) || '').trim()).map(q => ({ i: q.i, answer: drafts.get(`${w.id}:${q.c}:${q.i}`).trim() }));
-	const reply = (drafts.get(`${w.id}:reply`) || '').trim();
-
-	if (!answers.length && !reply && !carryOn) {
-		toast('Type an answer first.', true);
-		return;
-	}
-
-	if (carryOn && await confirmSheet({
-		title: `Carry on: ${w.name}?`,
-		lines: ["This runs the worker's next AI step on the owner's PC, with what you wrote, and uses the owner's AI budget or Claude plan.", 'Only do it if the owner expects it. You can send this a few times an hour, not more.'],
-		ok: 'Carry on'
-	}) === null) {
-		return;
-	}
-
-	F.busy.add(key);
-	render();
-
-	try {
-		if (answers.length || reply) {
-			await command('/v1/guest/answers', { worker: w.id, command: w.step, answers, reply });
-		}
-
-		if (carryOn) {
-			await command('/v1/guest/continue', { worker: w.id, command: w.step });
-		}
-
-		for (const draft of [...drafts.keys()].filter(name => name.startsWith(`${w.id}:`))) {
-			drafts.delete(draft);
-		}
-
-		toast(carryOn ? 'Sent. The worker is carrying on.' : 'Sent.');
-		F.lastChange = now();
-	} catch (error) {
-		toast(error.message, true);
-	} finally {
-		F.busy.delete(key);
-		render();
-		F.lastChange = now();
-		setTimeout(wakeUp, 2500);
-	}
-}
-
-// --- dialogs ---------------------------------------------------------------------------------------------------
-
-function sheet(build) {
-	return new Promise(resolve => {
-		const dialog = h('dialog');
-		let done = false;
-
-		const close = value => {
-			if (!done) {
-				done = true;
-				dialog.close();
-				dialog.remove();
-				resolve(value);
-			}
-		};
-
-		dialog.addEventListener('cancel', event => { event.preventDefault(); close(null); });
-		dialog.append(...build(close).flat().filter(Boolean));
-		document.body.append(dialog);
-		dialog.showModal();
-	});
-}
-
-// null: cancelled; '' otherwise.
-function confirmSheet({ title, lines = [], ok = 'Go' }) {
-	return sheet(close => [
-		h('h3', { text: title }),
-		lines.map(line => h('p', { class: 'note', text: line })),
-		h('div', { class: 'actions' }, h('button', { class: 'btn', type: 'button', onclick: () => close(null) }, 'Cancel'), h('button', { class: 'btn primary', type: 'button', onclick: () => close('') }, ok))
-	]);
-}
-
-// --- the menu at the top ---------------------------------------------------------------------------------------
-
-function closeMenu() {
-	menuEl.hidden = true;
-	menuBtn.setAttribute('aria-expanded', 'false');
-}
-
-function openMenu() {
-	const input = h('input', { type: 'text', maxlength: 24, autocomplete: 'nickname', autocapitalize: 'words', spellcheck: 'false', placeholder: 'Your name', 'aria-label': 'Your name', value: F.name || '' });
-
-	const save = async () => {
-		try {
-			const name = await saveName(input.value);
-			toast(name ? `Hello, ${name}.` : 'Name cleared.');
-			closeMenu();
-		} catch (error) {
-			toast(error.message, true);
-		}
-	};
-
-	input.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); save(); } });
-
-	const through = F.current ? `Reading from ${F.current.name} (${F.current.host}).` : '';
-
-	menuEl.replaceChildren(
-		h('div', { class: 'field' },
-			h('label', { for: 'friend-name', text: 'Your name' }),
-			h('div', { class: 'inline' }, input, h('button', { class: 'btn primary', type: 'button', onclick: save }, 'Save')),
-			h('p', { class: 'note', text: "Only so the owner knows who you are. It isn't a password: your link is what lets you in." })),
-		h('hr'),
-		h('button', { class: 'item', type: 'button', onclick: () => { closeMenu(); wakeUp(); probeAll(true).catch(() => {}); toast('Looking…'); } }, 'Refresh now'),
-		h('button', { class: 'item danger', type: 'button', onclick: async () => {
-			closeMenu();
-
-			if (await confirmSheet({ title: 'Forget this link?', lines: ['This browser stops showing what was shared with you. To come back, open the owner\'s link again.'], ok: 'Forget' }) !== null) {
-				await forget();
-			}
-		} }, 'Forget this link here'),
-		through ? h('p', { class: 'note', text: through }) : null);
-
-	input.id = 'friend-name';
-	menuEl.hidden = false;
-	menuBtn.setAttribute('aria-expanded', 'true');
-	input.focus();
-}
-
-menuBtn.addEventListener('click', event => {
-	event.stopPropagation();
-
-	if (menuEl.hidden) {
-		openMenu();
-	} else {
-		closeMenu();
-	}
-});
-
-document.addEventListener('click', event => { if (!menuEl.hidden && !menuEl.contains(event.target) && event.target !== menuBtn) { closeMenu(); } });
-document.addEventListener('keydown', event => { if (event.key === 'Escape' && !menuEl.hidden) { closeMenu(); menuBtn.focus(); } });
-
-// --- drawing ------------------------------------------------------------------------------------------------
-
-function show(data) {
-	F.data = data;
-	render();
-	paintBanner();
-}
-
-function typing() {
-	const active = document.activeElement;
-	return !!active && view.contains(active) && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT');
-}
-
-function render() {
-	// Not while somebody is typing: the page is redrawn when they leave the box (what they typed is kept either way).
-	if (typing()) {
-		F.pending = true;
-		return;
-	}
-
-	F.pending = false;
-	menuBtn.hidden = !F.id || F.revoked;
-
-	const linkProblem = F.linkError ? h('div', { class: 'card' }, h('h3', { text: "That link didn't work" }), h('p', { class: 'note error', role: 'alert', text: F.linkError })) : null;
-
-	if (!F.id) {
-		titleEl.textContent = 'Shared with you';
-		view.replaceChildren(...[
-			linkProblem,
-			h('div', { class: 'card' },
-				h('h3', { text: 'Open your link' }),
-				h('p', { class: 'note', text: "This page shows what someone shared with you from their Alexander. Open the link they sent you (it ends in #alxg1.…) and it will show here." }),
-				h('p', { class: 'note', text: 'If you opened that link and see this, the link may be damaged or cut short: ask for it again.' }))].filter(Boolean));
-		return;
-	}
-
-	if (F.revoked) {
-		titleEl.textContent = 'Shared with you';
-		view.replaceChildren(
-			h('div', { class: 'card' },
-				h('h3', { text: 'This link was turned off' }),
-				h('p', { class: 'note', text: 'The owner took it away, or it ran out. Ask them for a new one if you still need it.' }),
-				h('div', { class: 'actions' }, h('button', { class: 'btn', type: 'button', onclick: forget }, 'Forget it here'))));
-		return;
-	}
-
-	titleEl.textContent = F.name ? `Shared with ${F.name}` : 'Shared with you';
-	const kids = [linkProblem];
-
-	if (F.name === '') {
-		kids.push(nameCard());
-	}
-
-	if (!F.data) {
-		kids.push(h('p', { class: 'empty', text: 'Looking for what was shared with you…' }));
-	} else if (!F.data.workers.length) {
-		kids.push(h('p', { class: 'empty', text: 'Nothing is shared with you yet. When the owner shares a worker it shows up here by itself.' }));
-	} else {
-		kids.push(h('div', { class: 'sub fresh', text: F.at ? `Updated ${ago(F.at)}` : '' }), ...F.data.workers.map(worker => workerCard(worker, F.data)));
-	}
-
-	view.replaceChildren(...kids.filter(Boolean));
-}
-
-document.addEventListener('focusout', () => { setTimeout(() => { if (F.pending && !typing()) { render(); } }, 120); });
-setInterval(() => { if (F.data && !document.hidden) { const fresh = view.querySelector('.fresh'); if (fresh && F.at) { fresh.textContent = `Updated ${ago(F.at)}`; } } }, 30000);
-
-function nameCard() {
-	const input = h('input', { type: 'text', maxlength: 24, autocomplete: 'nickname', autocapitalize: 'words', spellcheck: 'false', placeholder: 'Your name', 'aria-label': 'Your name' });
-
-	const go = async () => {
-		try {
-			if (!input.value.trim()) {
-				return;
-			}
-
-			const name = await saveName(input.value);
-			toast(`Hello, ${name}.`);
-		} catch (error) {
-			toast(error.message, true);
-		}
-	};
-
-	input.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); go(); } });
-
-	return h('div', { class: 'card' },
-		h('h3', { text: 'Welcome' }),
-		h('p', { class: 'note', text: 'Tell the owner who you are. It is only a label for their list; you can change it later in the menu (top right).' }),
-		input,
-		h('div', { class: 'actions' },
-			h('button', { class: 'btn primary', type: 'button', onclick: go }, 'Save my name'),
-			h('button', { class: 'btn', type: 'button', onclick: () => { F.name = null; render(); } }, 'Not now')));
-}
-
-function workerCard(w, data) {
-	const sub = [STATE[w.state] || w.state];
-
-	if (w.state !== 'running' && w.lastRun) {
-		sub.push(`last run ${ago(w.lastRun)}`);
-	}
-
-	if (w.errors) {
-		sub.push(`${w.errors} error${w.errors === 1 ? '' : 's'}`);
-	}
-
-	const card = h('div', { class: 'card' },
-		h('div', { class: 'row plain' },
-			h('span', { class: `dot ${w.state}` }),
-			h('span', { class: 'grow' }, h('div', { class: 'name', text: w.name }), h('div', { class: 'sub', text: sub.join(' · ') }))));
-
-	if (w.tldr && w.tldr.line) {
-		card.append(h('div', { class: 'tldr' },
-			h('div', { class: 'kind', text: 'TL;DR' }),
-			h('div', { class: 'name', text: w.tldr.line }),
-			w.tldr.points && w.tldr.points.length ? h('ul', null, w.tldr.points.map(point => h('li', { text: point }))) : null));
-	}
-
-	if (w.output) {
-		const key = `${w.id}:out`;
-		const detail = h('details', { open: opened.has(key) }, h('summary', { text: `Last output${w.ran ? ` · ${ago(w.ran)}` : ''}${w.exit != null && w.exit !== 0 ? ` · exit ${w.exit}` : ''}` }), h('pre', { text: w.output }));
-		detail.addEventListener('toggle', () => { if (detail.open) { opened.add(key); } else { opened.delete(key); } });
-		card.append(detail);
-	}
-
-	if (w.questions && w.questions.length) {
-		card.append(h('div', { class: 'qs' }, w.questions.map(q => h('div', { class: 'q' },
-			h('div', { class: 'qtext', text: q.text }),
-			q.answer ? h('div', { class: 'ans', text: q.answer }) : h('div', { class: 'sub', text: 'Waiting for an answer' })))));
-	}
-
-	if (data.canPrompt && w.canPrompt && w.step != null) {
-		card.append(answerForm(w));
-	} else if (data.canPrompt && w.locked) {
-		card.append(h('p', { class: 'note', text: 'This one needs its owner to start it.' }));
-	}
-
-	return card;
-}
-
-function answerForm(w) {
-	const busy = F.busy.has(w.id);
-	const open = w.questions.filter(q => !q.answer);
-	const fields = [];
-
-	const area = (key, label, placeholder) => {
-		const box = h('textarea', { 'aria-label': label, placeholder, value: drafts.get(key) || '', disabled: busy, maxlength: 1000 });
-		box.addEventListener('input', () => drafts.set(key, box.value));
-		return box;
-	};
-
-	for (const q of open) {
-		fields.push(h('label', { text: q.text }), area(`${w.id}:${q.c}:${q.i}`, q.text, 'Your answer'));
-	}
-
-	fields.push(h('label', { text: open.length ? 'Anything else for the AI (optional)' : 'A reply for the AI' }), area(`${w.id}:reply`, 'Reply to the AI', 'Reply'));
-
-	const key = `${w.id}:ask`;
-	const detail = h('details', { open: opened.has(key) || open.length > 0 },
-		h('summary', { text: open.length ? 'Answer' : 'Reply to the AI' }),
-		fields,
-		h('div', { class: 'actions' },
-			h('button', { class: 'btn', type: 'button', disabled: busy, onclick: () => send(w, false) }, busy ? 'Sending…' : 'Send'),
-			h('button', { class: 'btn primary', type: 'button', disabled: busy, onclick: () => send(w, true) }, 'Send & carry on')));
-
-	detail.addEventListener('toggle', () => { if (detail.open) { opened.add(key); } else { opened.delete(key); } });
-	return detail;
-}
-
-// --- start -----------------------------------------------------------------------------------------------------
-
-async function start() {
-	const fragment = location.hash;
-
-	// The link: taken out of the address bar at once (it holds the token), then kept here.
-	if (fragment.length > 1) {
-		history.replaceState(null, '', location.pathname + location.search);
-	}
-
-	F.linkError = '';
-
-	if (/alxg1\./.test(fragment)) {
-		try {
-			await accept(parseLink(decodeURIComponent(fragment)));
-			toast('Link saved on this device.');
-		} catch (error) {
-			F.linkError = error.message;
-		}
-	}
-
-	if (await load()) {
-		F.revoked = false;
-		F.name = null;
-		render();
-		loop();
-	} else {
-		render();
-	}
-}
-
-window.addEventListener('hashchange', () => { if (/alxg1\./.test(location.hash)) { start(); } });
-
-document.addEventListener('visibilitychange', () => {
-	if (!document.hidden && F.id && !F.revoked) {
-		probeAll(false).catch(() => {});
-		wakeUp();
-	}
-});
-
-start().catch(error => view.replaceChildren(h('p', { class: 'empty error', text: error.message })));

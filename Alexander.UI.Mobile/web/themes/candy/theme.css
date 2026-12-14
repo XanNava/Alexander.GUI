@@ -1,0 +1,281 @@
+﻿/* The Candy theme of the friend page. Everything here is scoped to html[data-theme="candy"], so it can't touch another look.
+   No images and no external fonts: gradients and shapes only, so it stays light on a phone. */
+
+html[data-theme="candy"] {
+	--bg: #2a1246;
+	--panel: #3a1c5e;
+	--panel-2: #4b2878;
+	--line: #6d419c;
+	--text: #fff3fb;
+	--dim: #dcbaf0;
+	--accent: #ff7ab8;
+	--ok: #7be3b0;
+	--run: #7cc4ff;
+	--wait: #ffd36b;
+	--fail: #ff8f8f;
+	--radius: 22px;
+}
+
+html[data-theme="candy"] body {
+	background:
+		radial-gradient(ellipse at 15% 0%, rgba(255, 122, 184, 0.35), transparent 55%),
+		radial-gradient(ellipse at 90% 15%, rgba(124, 196, 255, 0.22), transparent 50%),
+		linear-gradient(180deg, #2a1246 0%, #3a1a5c 60%, #2a1246 100%) fixed;
+	font-family: ui-rounded, "Nunito", "Quicksand", "Segoe UI", system-ui, sans-serif;
+}
+
+html[data-theme="candy"] #bar {
+	background: rgba(42, 18, 70, 0.9);
+	border-bottom: 0;
+	box-shadow: 0 3px 0 0 #ff7ab8, 0 6px 0 0 #ffd36b;
+	-webkit-backdrop-filter: blur(6px);
+	backdrop-filter: blur(6px);
+}
+
+html[data-theme="candy"] #bar h1 { letter-spacing: 0.02em; }
+
+html[data-theme="candy"] .card {
+	background: linear-gradient(160deg, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.03));
+	border-color: rgba(255, 190, 226, 0.35);
+	border-radius: 22px;
+	box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
+}
+
+html[data-theme="candy"] .btn.primary {
+	background: linear-gradient(180deg, #ff9ccd, #ff5fa9);
+	color: #3a0f2c;
+	border-color: transparent;
+	font-weight: 700;
+}
+
+html[data-theme="candy"] .btn { border-radius: 999px; }
+
+html[data-theme="candy"] .menu { border-radius: 20px; }
+
+/* --- the page ----------------------------------------------------------------------------------------------- */
+
+.candy-app {
+	display: block;
+	/* One clock for the bag opening and closing: the bag, the strip it hangs in and the hint under it move together with the same easing (no
+	   overshoot, so nothing below ever jiggles), and the candies wait until the bag has settled (--cn-wait; short when they come from anywhere else). */
+	--cn-move: 0.7s;
+	--cn-ease: cubic-bezier(0.4, 0, 0.2, 1);
+	--cn-wait: 60ms;
+}
+
+.candy-app[data-stage="grid"][data-from="bag"] { --cn-wait: calc(var(--cn-move) * 0.85); }
+
+.candy-app .cn-top {
+	position: relative;
+	z-index: 1;     /* if anything ever overlaps, the bag is in front of the candies, not clipped by them */
+	height: 340px;
+	display: flex;
+	justify-content: center;
+	align-items: flex-start;
+	overflow: visible;
+	transition: height var(--cn-move) var(--cn-ease);
+}
+
+/* closed up the bag is 36 % of itself: 34px of margin + 280px * 0.36 = 135px, and its shadow; 150px leaves a little air before the first candy */
+.candy-app[data-stage="grid"] .cn-top { height: 150px; }
+.candy-app[data-stage="worker"] .cn-top { display: none; }
+
+/* the bag: a striped body, a ruffled top, a bow */
+.cn-bag {
+	position: relative;
+	width: 220px;
+	height: 280px;
+	margin-top: 34px;
+	padding: 0;
+	border: 0;
+	background: none;
+	cursor: pointer;
+	transform-origin: top center;
+	transition: transform var(--cn-move) var(--cn-ease);
+	-webkit-tap-highlight-color: transparent;
+}
+
+/* The bobbing lives on its own layer: an animation on the bag itself wins over the bag's transition, which made the bag snap small at once. */
+.cn-bag .cn-sway { position: absolute; left: 0; right: 0; top: 0; bottom: 0; display: block; animation: cn-bob 3.4s ease-in-out infinite; }
+
+.candy-app[data-stage="grid"] .cn-bag { transform: scale(0.36); }
+.cn-bag:focus-visible { outline: 3px solid #ffd36b; outline-offset: 6px; border-radius: 30px; }
+.cn-bag.wobble { animation: cn-wobble 0.6s ease; }
+
+.cn-bag .cn-body {
+	position: absolute;
+	left: 8px; right: 8px; top: 62px; bottom: 0;
+	border-radius: 14% 14% 24% 24% / 5% 5% 12% 12%;
+	background:
+		radial-gradient(ellipse at 30% 20%, rgba(255, 255, 255, 0.55), transparent 45%),
+		repeating-linear-gradient(135deg, #ff6fb0 0 26px, #ffd8ec 26px 52px);
+	box-shadow: inset -14px -18px 28px rgba(110, 10, 70, 0.35), 0 14px 22px rgba(0, 0, 0, 0.35);
+	overflow: hidden;
+}
+
+.cn-bag .cn-label {
+	position: absolute;
+	left: 18%; right: 18%; top: 38%;
+	padding: 6px 0;
+	border-radius: 999px;
+	background: linear-gradient(180deg, #fff, #ffe3f1);
+	color: #c01c78;
+	font: 800 1.5rem/1.2 ui-rounded, "Nunito", system-ui, sans-serif;
+	text-align: center;
+	transform: rotate(-6deg);
+	box-shadow: 0 4px 10px rgba(110, 10, 70, 0.3);
+}
+
+.cn-bag .cn-shine {
+	position: absolute;
+	left: 10%; top: 8%;
+	width: 20%; height: 55%;
+	border-radius: 50%;
+	background: linear-gradient(180deg, rgba(255, 255, 255, 0.6), rgba(255, 255, 255, 0));
+	transform: rotate(8deg);
+}
+
+.cn-bag .cn-ruffle {
+	position: absolute;
+	left: 0; right: 0; top: 40px;
+	height: 40px;
+	background: linear-gradient(180deg, #ffd36b, #ff9f4a);
+	clip-path: polygon(0 100%, 0 35%, 8.3% 0, 16.6% 35%, 25% 0, 33.3% 35%, 41.6% 0, 50% 35%, 58.3% 0, 66.6% 35%, 75% 0, 83.3% 35%, 91.6% 0, 100% 35%, 100% 100%);
+	z-index: 2;
+}
+
+.cn-bag .cn-tie {
+	position: absolute;
+	left: 50%; top: 48px;
+	width: 16px; height: 16px;
+	margin-left: -8px;
+	border-radius: 50%;
+	background: #7cc4ff;
+	box-shadow: 0 2px 4px rgba(0, 0, 0, 0.3);
+	z-index: 3;
+}
+
+.cn-bag .cn-tie::before, .cn-bag .cn-tie::after {
+	content: "";
+	position: absolute;
+	top: -5px;
+	width: 42px; height: 26px;
+	border-radius: 50%;
+	background: linear-gradient(180deg, #a4d8ff, #4d9fe0);
+}
+
+.cn-bag .cn-tie::before { right: 10px; transform: rotate(-24deg); }
+.cn-bag .cn-tie::after { left: 10px; transform: rotate(24deg); }
+
+.cn-bag .cn-peek { position: absolute; left: 0; right: 0; top: -6px; height: 96px; z-index: 1; }
+.cn-bag .cn-slot { position: absolute; top: 0; }
+.cn-bag .cn-slot.s0 { left: 22px; transform: rotate(-14deg); }
+.cn-bag .cn-slot.s1 { left: 72px; top: -14px; transform: rotate(6deg); }
+.cn-bag .cn-slot.s2 { left: 122px; transform: rotate(16deg); }
+
+.cn-bag.empty .cn-body { filter: saturate(0.55) brightness(0.9); }
+
+/* the hint under the bag folds away with it (a grid row going from 1fr to 0fr is the way to animate "height: auto"), and is hidden for good once folded */
+.cn-hintbox {
+	display: grid;
+	grid-template-rows: 1fr;
+	transition: grid-template-rows var(--cn-move) var(--cn-ease), opacity 0.25s ease;
+}
+
+.cn-hintin { overflow: hidden; min-height: 0; }
+
+.cn-hint {
+	margin: 0;
+	padding: 4px 16px 10px;
+	text-align: center;
+	color: var(--dim);
+	min-height: 1.4em;
+}
+
+.cn-hint:empty { display: none; }
+
+.candy-app:not([data-stage="bag"]) .cn-hintbox {
+	grid-template-rows: 0fr;
+	opacity: 0;
+	visibility: hidden;
+	transition: grid-template-rows var(--cn-move) var(--cn-ease), opacity 0.2s ease, visibility 0s linear var(--cn-move);
+}
+
+/* the grid of candies */
+.cn-grid { display: none; }
+
+.candy-app[data-stage="grid"] .cn-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(104px, 120px));
+	justify-content: center;
+	gap: 10px 6px;
+	padding: 0 10px 20px;
+}
+
+.cn-candy {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 2px;
+	padding: 6px 4px 8px;
+	border: 0;
+	border-radius: 22px;
+	background: none;
+	color: var(--text);
+	font: inherit;
+	cursor: pointer;
+	animation: cn-pop 0.5s cubic-bezier(0.3, 1.5, 0.5, 1) both;
+	animation-delay: calc(var(--cn-wait) + var(--i, 0) * 45ms);
+}
+
+.cn-candy:hover, .cn-candy:focus-visible { background: rgba(255, 255, 255, 0.1); outline: none; }
+.cn-candy:active { transform: scale(0.94); }
+.cn-candy .cn-art { display: block; line-height: 0; }
+.cn-candy.running .cn-art { animation: cn-bob 1.6s ease-in-out infinite; }
+
+.cn-candy .cn-name {
+	max-width: 100%;
+	font-size: 0.82rem;
+	line-height: 1.2;
+	text-align: center;
+	display: -webkit-box;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+	overflow-wrap: anywhere;
+}
+
+.cn-candy.st-failed .cn-name { color: var(--fail); }
+.cn-candy.st-running .cn-name { color: var(--run); }
+
+.cn-candy .cn-badge {
+	position: absolute;
+	top: 2px; right: 10px;
+	min-width: 24px; height: 24px;
+	padding: 0 6px;
+	border-radius: 999px;
+	background: #ffd36b;
+	color: #4a2a00;
+	font: 800 0.8rem/24px ui-rounded, system-ui, sans-serif;
+	text-align: center;
+	box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+
+.cn-candy .cn-badge[hidden] { display: none; }
+.cn-fresh { text-align: center; padding-bottom: 14px; animation: cn-fade 0.4s ease both; animation-delay: calc(var(--cn-wait) + 300ms); }
+.cn-fresh:empty { display: none; }
+
+/* a worker, opened from its candy */
+.cn-head { position: relative; display: flex; justify-content: center; padding: 6px 0 6px; min-height: 124px; }
+.cn-head .btn { position: absolute; left: 4px; top: 8px; z-index: 1; }
+.cn-icon { line-height: 0; animation: cn-pop 0.5s cubic-bezier(0.3, 1.5, 0.5, 1) both; }
+
+@keyframes cn-bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
+@keyframes cn-wobble { 0%, 100% { transform: rotate(0); } 25% { transform: rotate(-4deg); } 75% { transform: rotate(4deg); } }
+@keyframes cn-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes cn-pop { from { opacity: 0; transform: translateY(14px) scale(0.5); } to { opacity: 1; transform: none; } }
+
+@media (prefers-reduced-motion: reduce) {
+	.candy-app .cn-top, .cn-bag, .cn-sway, .cn-hintbox, .cn-fresh, .cn-candy, .cn-icon, .cn-candy .cn-art { transition: none !important; animation: none !important; }
+}

@@ -153,7 +153,8 @@ function Get-OrNewSignSecret {
 
 # Hands a deployed target to Alexander: a file in relay\inbox that the agent reads, protects and deletes. The keys inside are
 # DPAPI-protected already - nothing readable is left on disk.
-function Write-RelayInbox([string]$Name, [string]$Kind, [string]$Url, $KeySet, $Limits) {
+# -PublicUrl: for a relay on this PC (Kind "local"), the https address phones and friends reach it by (Tailscale); Alexander itself talks to $Url (loopback).
+function Write-RelayInbox([string]$Name, [string]$Kind, [string]$Url, $KeySet, $Limits, [string]$PublicUrl = '') {
 	$folder = Join-Path (Get-RelayFolder) 'inbox'
 	New-Item -ItemType Directory -Force $folder | Out-Null
 
@@ -174,6 +175,10 @@ function Write-RelayInbox([string]$Name, [string]$Kind, [string]$Url, $KeySet, $
 	if ($KeySet.PSObject.Properties['Widget'] -and $KeySet.Widget) {
 		$entry.widgetKeyId = $KeySet.Widget.Id
 		$entry.widgetKey = Protect-ForCurrentUser $KeySet.Widget.Key
+	}
+
+	if ($PublicUrl) {
+		$entry.publicUrl = $PublicUrl.TrimEnd('/')
 	}
 
 	$file = Join-Path $folder ("{0}.json" -f ($Name -replace '[^A-Za-z0-9._-]', '_'))
@@ -218,6 +223,17 @@ function Assert-Tool([string]$Name, [string]$InstallHint) {
 	}
 }
 
+# A new public address for a server Alexander already has (what Deploy-Local.ps1 -Update leaves when it was given one): the agent sets it on that server's
+# entry and deletes the file. An empty one takes the address away.
+function Write-RelayInboxPublicUrl([string]$Name, [string]$PublicUrl) {
+	$folder = Join-Path (Get-RelayFolder) 'inbox'
+	New-Item -ItemType Directory -Force $folder | Out-Null
+	$entry = [ordered]@{ version = 1; name = $Name; publicUrl = $PublicUrl.TrimEnd('/') }
+	$file = Join-Path $folder ("{0}.public.json" -f ($Name -replace '[^A-Za-z0-9._-]', '_'))
+	Set-Content -Path $file -Value (ConvertTo-Json -InputObject $entry -Depth 3) -Encoding ascii
+	$file
+}
+
 function Wait-RelayHealthy([string]$Url, [int]$Seconds = 120) {
 	$deadline = (Get-Date).AddSeconds($Seconds)
 
@@ -254,6 +270,7 @@ function Resolve-RelayLimits([string]$Kind, [long]$Requests, [long]$BytesOut, [l
 		'ibm' { @{ requests = 60000; bytesOut = 4000000000; cpuSeconds = 50000; awakeSeconds = 250000 } }
 		'azure' { @{ requests = 1500000; bytesOut = 5000000000; cpuSeconds = 100000; awakeSeconds = 500000 } }
 		'aws' { @{ requests = 800000; bytesOut = 5000000000; cpuSeconds = 100000; awakeSeconds = 500000 } }
+		'local' { @{ requests = 0; bytesOut = 0; cpuSeconds = 0; awakeSeconds = 0 } }
 		default { @{ requests = 0; bytesOut = 0; cpuSeconds = 0; awakeSeconds = 0 } }
 	}
 

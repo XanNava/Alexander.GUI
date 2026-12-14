@@ -1,0 +1,22 @@
+<!--
+  Users - visuals. Saved changes show at once in the running GUI.
+  The logic (UsersPanel.cs) finds parts by x:Name: UsersBanner / UsersTitle / UsersDetail (the coloured header: grey none yet, green all read,
+  amber unread requests), RequestsHost (people asking for access: a table, shown only when there are any) and TableHost (where the table of users
+  goes: one row for each user, their requests under their name).
+-->
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Grid.RowDefinitions>
+    <RowDefinition Height="Auto" />
+    <RowDefinition Height="Auto" />
+    <RowDefinition Height="*" />
+  </Grid.RowDefinitions>
+  <Border x:Name="UsersBanner" Margin="10,8,10,6" CornerRadius="4" Padding="10,7" BorderThickness="4,0,0,0">
+    <StackPanel Spacing="1">
+      <TextBlock x:Name="UsersTitle" FontSize="16" FontWeight="SemiBold" Text="Users" />
+      <TextBlock x:Name="UsersDetail" FontSize="12" Opacity="0.85" TextWrapping="Wrap" />
+    </StackPanel>
+  </Border>
+  <Border x:Name="RequestsHost" Grid.Row="1" MaxHeight="360" Margin="0,0,0,8" Visibility="Collapsed" />
+  <Border x:Name="TableHost" Grid.Row="2" />
+</Grid>

@@ -1,7 +1,7 @@
 'use strict';
 
 // Keeps the app's own files so it opens (and says the PC can't be reached) when the phone is offline. Never touches /v1/:
-// nothing from the API is ever stored here. Files are fetched first, so a change saved on the PC shows on the next load.
+// nothing from the API (or from the friend pages) is ever stored here. Files are fetched first, so a change saved on the PC shows on the next load.
 const CACHE = 'alexander-shell-3';
 const SHELL = ['./', 'app.js', 'relay.js', 'relay-ui.js', 'share-ui.js', 'style.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 
@@ -16,7 +16,8 @@ self.addEventListener('activate', event => {
 self.addEventListener('fetch', event => {
 	const url = new URL(event.request.url);
 
-	if (event.request.method !== 'GET' || url.origin !== self.location.origin || url.pathname.startsWith('/v1/')) {
+	// Never the friend pages either: a friend link has its key in the address (/f/<token>, or /friend?k=...), which must not end up as a key in a cache.
+	if (event.request.method !== 'GET' || url.origin !== self.location.origin || url.pathname.startsWith('/v1/') || url.pathname === '/friend' || url.pathname === '/access' || url.pathname.startsWith('/f/')) {
 		return;
 	}
 

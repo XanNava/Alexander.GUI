@@ -26,7 +26,7 @@ on the PC**: the PC only ever dials out.
 
 | Where | What |
 |---|---|
-| `Program.cs`, `Http.cs`, `RelayOptions.cs` | the service: gate (headers, limits, meter, log), the routes, options |
+| `Program.cs`, `Relay.App.Routes.Commands.cs`, `Http.cs`, `RelayOptions.cs` | the service: gate (headers, limits, meter, log), the routes, options. The program is the class `RelayApp` in two files: `Program.cs` holds the setup, the gate, the page files, the friend page, access requests, status and the phone's state; `Relay.App.Routes.Commands.cs` holds commands, friends, the PC's routes, the admin routes and the helpers. What used to be locals of the top-level program are its fields |
 | `Security\ApiKeys.cs`, `Security\Throttle.cs` | access keys (hashes only), per-key and per-address rate limits |
 | `Metering\UsageMeter.cs` | counts requests, bytes out, CPU seconds, awake seconds; says ok / near / over |
 | `Relay\` | the in-memory state channels, command queue and presence (who is looking, where the PC went, revoked keys) |
@@ -50,6 +50,7 @@ the Relay panel and the phone app only ever see the HTTP API, so none of them ca
 |---|---|---|
 | `memory` (default) | this process's memory | a host that runs exactly one instance: IBM Code Engine, Azure Container Apps, a container |
 | `dynamodb` | one DynamoDB table (`Relay__Table`) that every instance shares | **AWS Lambda**: a second instance starts whenever two requests overlap, and each one's own memory lost the phone's commands and the PC's answers to the other |
+| `file` | one instance, its table in a file under `Relay__DataDir` (`relay-table.json`) | **a relay run at home** (`deploy\Deploy-Local.ps1`): the people it knows, what they wrote, access requests and usage counts survive a restart; no cloud |
 
 The table has a string key `pk` and `sk` and a time-to-live on `ttl`; provisioned at 10 read / 15 write units, inside DynamoDB's always-free 25 + 25. Rows (small on purpose: capacity is
 charged by row size):
@@ -104,10 +105,19 @@ A wrong key gets `401` and nothing else; too many wrong keys from an address are
 | `POST /v1/agent/result/{id}` | agent | the PC answers one |
 | `PUT /v1/agent/handoff`, `PUT /v1/agent/revoked`, `POST /v1/agent/seed` | agent | a note for the next relay, the revoked key ids, restoring usage counts |
 | `GET /v1/logs`, `GET /v1/keys` | admin | the request log; the key list (ids, labels, scopes, expiry: never hashes) |
-| `GET /friend` | none | the page a friend opens (`friend.html` from the web root; the link's code is in the `#fragment`, which never reaches the server) |
+| `GET /friend`, `GET /f/{token}` | none | the page a friend opens (`friend.html` from the web root; the link is `/f/<id>.<key secret>.<signing secret>` since 2026-12-12, and `/relay.json` lists `"links": ["p", "k"]` for a relay that reads it: the PC makes `/f/` links only then; `/friend?k=alxg1.<code>` (2026-12-11, `"link": "k"`) and `/friend#alxg1.<code>` still work). The token reaches the server in the request line and is never logged (pages are logged as `/static`) or cached (`no-store`, `X-Robots-Tag: noindex`; the page's files are addressed from the root, `/friend.js` (and `/friend.menu.actions.js`, `/friend.page.cards.js`), because the page policy allows no `<base>`) |
 | `GET /v1/guest/me`, `PUT /v1/guest/me` | guest | who the friend is; set their name (control / format characters out, 24 characters, 5 changes an hour: 429 + `Retry-After`) |
-| `PUT /v1/agent/guests` | agent | the PC's list of friend keys (id, label, hash, expiry; replaces the list; hashes only) |
-| `GET /v1/agent/guests` | agent | what the relay knows about each friend: name, first seen, last seen, visits |
+| `PUT /v1/agent/guests` | agent | the PC's list of friend keys (id, label, hash, expiry, and the owner's pick of a look + when; replaces the list; hashes only) |
+| `GET /v1/agent/guests` | agent | what the relay knows about each friend: name, first seen, last seen, visits, and their own pick of a look + when |
+| `GET /v1/themes` | any key | the installed looks (`web/themes/<id>/theme.json`): id, name, description, files |
+| `PUT /v1/guest/me` `{"theme": "<id>"}` | guest | the friend picks a look of their own (an id from `/v1/themes`, else 400; 20 changes an hour: 429). Same route as the name |
+| `POST /v1/guest/requests` | guest | a friend writes to the owner: `{"type": "theme\|feature\|problem\|other", "text": "..."}` - 2000 characters (413), 3 an hour (429), at most 10 waiting (429), kept 30 days; 201 |
+| `GET /v1/agent/guest-requests`, `POST /v1/agent/guest-requests/ack` `{"ids": [...]}` | agent | the PC fetches what friends wrote, keeps its own copy, then acks: the relay deletes them |
+| `GET /v1/access/status` | none | `{"open": bool}`: is the "ask for access" form on (the owner switches it on) |
+| `POST /v1/access/request` | none (public, guarded) | `{name, note, key, device, poll}`: a person asks for access. 403 `closed` while off (nothing stored), 413 over 1 KB, 400 junk, 409 one already waiting from that device, 429 (+ `Retry-After`) over 5 an hour per address / blocked device / 50 waiting; 201 `{id}` |
+| `GET /v1/access/{id}` | none + header `X-Access-Poll` | `{state: pending\|approved\|declined, bundle?: {epk, n, ct}}`; 404 for anything else (a wrong id and a wrong secret look the same); 40 a minute |
+| `DELETE /v1/access/{id}` | none + header `X-Access-Poll` | the person forgets the request (after taking the answer) |
+| `GET /v1/agent/access`, `PUT /v1/agent/access/{id}` `{epk, n, ct}`, `POST /v1/agent/access/{id}/deny` `{"block": bool}` | agent | the PC fetches the waiting requests (name, note, public key), hands over the sealed link (ciphertext only; anything beyond epk / n / ct is dropped), or declines (block: that device is turned away for 7 days) |
 
 ## Commands are signed end to end
 
@@ -118,12 +128,13 @@ taken over can read state and drop commands; it cannot run one. The phone keeps 
 
 ## Friends (a token for another person)
 
-The owner can give someone a link that opens a page of their own (`/friend#alxg1.<code>`) showing only the workers shared with them. It is a fifth kind of key, scope `guest`, and it is
+The owner can give someone a link that opens a page of their own (`/f/<id>.<key secret>.<signing secret>`; links made before 2026-12-12 are `/friend?k=alxg1.<code>` and `/friend#alxg1.<code>` and still work) showing only the workers shared with them. It is a fifth kind of key, scope `guest`, and it is
 built so that a friend's token can never be the owner's: the relay refuses (403) everything that isn't explicitly theirs.
 
 - **Registered by the PC**, not by the deploy: the Relay panel makes the token (`alxr_<id>_<secret>`, the id is the label the owner sees), keeps only its hash, and the agent sends the hashes to every enabled relay
   with `PUT /v1/agent/guests` (and again after a relay restart; a friend's id also goes on the revoked list). The relay stores the list (shared store: row `g`/`keys`, profiles `p:<id>`) and every instance picks it up.
   Revoking a friend removes the key everywhere at once, and the PC overwrites their channel with `{"v":1,"revoked":true}`.
+- **Addresses and blocking** (`GuestBook.SeenAsync(id, now, ip, device, visit)`, `SessionsAsync`, `IsBlocked`; `GuestRules.NormalizeIp`, `Device`): every request with a friend's key notes the address it came from (`Http.ClientIp`: the last `X-Forwarded-For` element when behind the cloud's front door) and a device summary from the User-Agent; the PC lists them (`GET /v1/agent/guests` → per friend `sessions:[{ip, device, firstSeen, lastSeen, hits}]`, newest 20) and sends per key `blocked:[...]` (20 at most) with `PUT /v1/agent/guests`. A blocked address gets `403 {"error":"blocked"}` from that friend's key on every route; the try is not a visit. In the table: rows `g`/`s:<id>|<ip>` with a 45-day TTL (writes at most every 30 s per row), removed with the friend; at most 12 new addresses an hour per friend. IPv6 is kept and blocked as its /64. An address is never in the request log.
 - **What a friend's token can do**: read channel `share-<own id>` (the PC builds it per friend: only the workers shared with them, as the page needs them); `GET /v1/status` (their own channel only, no queue
   counts); `GET`/`PUT /v1/guest/me` (their name: a label for the owner's list, never authorization); `POST /v1/commands` only for `POST /v1/guest/...` (answers and "carry on", **signed with a secret of that
   friend**, which the relay never has) and `GET /v1/commands/{id}` only for their own commands. Everything else (the other channels, the command queue, the PC's work queue, logs, key list, other
@@ -131,8 +142,22 @@ built so that a friend's token can never be the owner's: the relay refuses (403)
 - **What the PC then does** is not the relay's business: `RelayCommandGuard` in friend mode accepts only those two routes, with stricter limits (30 answers and 6 runs an hour, 8000 characters) and the friend's own secret;
   `PhoneFriends` accepts only workers shared with that friend (by an id made just for them), only when the owner switched "may answer" on for them, never a worker that may change files outside its folders.
   See `ARCHITECTURE.md` section 7.6.
+- **A look per friend** (`Storage\Themes.cs`, `web\themes\<id>\`): a theme is a **folder of static files we ship with the page** (`theme.json` manifest + optional `theme.css`, `theme.js`, `icon.html`), found by the relay itself
+  (`ThemeRegistry`, re-read at most every 60 s, 24 at most, `default` always there); a friend never supplies one, they only pick an id from the list. The owner picks a friend's look in the Relay panel, the friend picks their
+  own in their page's menu: **the newer pick wins** (`GuestRules.Effective`: the owner's `theme`/`themeAt` in the key list against the friend's profile `Theme`/`ThemeAt`, a tie goes to the friend), the page remembers it too
+  (local storage fallback). An unknown id is never served: the page falls back to `default`. Nothing about a look can touch the pairing link `/f/<token>`.
+- **What a friend can write** (`POST /v1/guest/requests`): the one thing a friend token may WRITE besides its name and look. Free text from a stranger: stored as plain text in a bounded box (10 waiting per friend, 3 an hour,
+  2000 characters, TTL 30 days; table rows `q:<ms>-<id>` in a shared store), never rendered as markup, never in a path or command, never logged (only "request posted"). The PC pulls them (`RelayAgent`), keeps its own copy in
+  `requests.json`, then acks. **Nothing in the relay or on the PC feeds a request to an AI or a worker.**
+- **Asking for access** (`Storage\Access.cs`, `AccessBook`; table rows `a`/`cfg` and `a`/`r:<id>`, `ai`/`i:<hash of address>` and `ai`/`b:<device>`): a public page (`/access`, or `/friend` with no link) lets a person ask for access
+  instead of being sent a link. **Off until the owner switches it on** (the PC says so in `PUT /v1/agent/guests` as `"access": true|false`; a list that doesn't say leaves it as it was). While off a request is `403 closed`
+  and nothing is stored. A request holds the name (<= 40), the note (<= 300), the person's PUBLIC key, a hash of their poll secret and a hash of their address (never the address): 7 days; after a decision 24 hours; a
+  decline is told once and deleted. The relay never holds anything that opens the link: the PC seals it (ECDH P-256 + HKDF-SHA256 + AES-256-GCM, request id as salt and extra data) to the person's key and the relay
+  stores only `{epk, n, ct}`. Guards: 1 KB body, 5 a hour per address, 50 waiting, one per device, block per device, control characters out, nothing logged. These public calls count towards the meters.
+  A relay deployed before this answers 404 to the new routes: the PC notes it once and looks again every 10 minutes. Needs `Deploy-Aws.ps1 -Go -Update`.
 - **A relay deployed before friends existed** answers 404 to `PUT /v1/agent/guests`: the agent notes "doesn't know friends yet" and carries on (the Relay panel says to deploy it again). Friends need
-  `Deploy-Aws.ps1 -Go -Update` (or the other deploy) with this code.
+  `Deploy-Aws.ps1 -Go -Update` (or the other deploy) with this code. Looks and requests need a deploy of this version too: a relay without them answers 404 to `/v1/themes` and `/v1/agent/guest-requests`; the agent then keeps the
+  built-in list of looks (Default, Candy), notes "this relay has no box for friends' requests yet" once and looks again every 10 minutes.
 
 ## Limits, and moving to another relay
 
@@ -167,8 +192,8 @@ The pairing code carries every enabled target, so one paste pairs the phone with
 | `Period`, `NearPercent`, `StopPercent`, `LingerSeconds` | `month`, `80`, `95`, `60` | the meter |
 | `KeyPerMinute`, `BadKeysPer10Min` | `300`, `12` | throttles |
 | `LogKeep`, `LogToConsole` | `2000`, `true` | the request log: in memory, and on the console for the host's log service |
-| `DataDir` | (none) | a persistent folder for `usage.json`, if the host has one (not used with a shared store) |
-| `Store` | `memory` | `memory` or `dynamodb` (see "Where the state lives"; `dynamodb` needs the AWS build) |
+| `DataDir` | (none) | a persistent folder for `usage.json`, if the host has one; with `Store=file` also where `relay-table.json` lives |
+| `Store` | `memory` | `memory`, `dynamodb` or `file` (see "Where the state lives"; `dynamodb` needs the AWS build; `file` needs `DataDir`) |
 | `Table`, `Region`, `DynamoEndpoint` | `alexander-relay`, (the host's), (AWS) | the DynamoDB table, its region, and an address for a local DynamoDB instead of AWS |
 | `WebRoot` | (auto) | where the phone app is |
 
@@ -186,6 +211,7 @@ on this PC, give the cloud only the hashes; wait for `/healthz`; then protect th
 
 | | Notes |
 |---|---|
+| **This PC** (for testing at home) | `.\Deploy-Local.ps1` (dry run), `-Go` (install + start: new keys, handed to Alexander as a target of kind `local`), `-Go -Update`, `-Start`, `-Stop`, `-Status`, `-Go -Remove [-Purge]`. Runs this same relay on `127.0.0.1:47940` with `Relay__Store=file`: no cloud, no login. Phones and friends need an https address in front of it: `tailscale serve --bg --https=8443 http://127.0.0.1:47940`, then `-Go -Update -PublicUrl https://<this-pc>.<tailnet>.ts.net:8443` (the script never runs tailscale). The table file holds hashes and public data only; a damaged one is set aside and the relay starts empty (the PC gives its list of friends back when it connects). `ARCHITECTURE.md` 7.9 |
 | **IBM Code Engine** | the walkthrough: [`docs\IBM-Setup.md`](docs/IBM-Setup.md). Builds the image on IBM, min 0 / max 1 instance |
 | **Azure Container Apps** | `az containerapp up --source` builds in a Container Registry it makes: that registry, the environment and the log workspace can cost money outside the free grant. `-Remove -DeleteGroup` removes them all |
 | **AWS Lambda** | the walkthrough: [`docs\AWS-Setup.md`](docs/AWS-Setup.md). Zip package, a Function URL, no API Gateway, and (default `-Store dynamodb`) a DynamoDB table every instance shares. **No long polling** (`MaxWaitSeconds=0`): the first command after idle takes a minute or two. `-Update` upgrades a function that is already there and keeps its keys. `-Store memory` is the original pipeline (one instance's memory, concurrency pinned to 1 - a new account is refused that). Needs the `dotnet10` Lambda runtime: if AWS has none for you yet, use Azure or IBM |

@@ -6,8 +6,18 @@ namespace Alexander.Gui.Panels.Database;
 // tab, the table, each database's relation fan, recent searches, the chart's settings.
 internal sealed class DatabaseState {
 	public string? File { get; set; }
+
+	// The tab that was open before the tabs became a dock (Dock below): shown once when there is no Dock yet.
 	public string? Tab { get; set; }
 	public string? Table { get; set; }
+
+	// How the tabs are grouped (the MiniDock's layout): which tabs sit together, in what order, which is open,
+	// how the groups are split and sized.
+	public string? Dock { get; set; }
+
+	// The Table view's toggle. True (Selected): a bubble clicked on the Visualizer becomes the table the view shows (the
+	// Table box follows). False (Active): the view stays on the Table box's table and the bubble is only marked.
+	public bool FollowSelected { get; set; } = true;
 
 	// The database opened last in each folder (a folder can hold several .adb files).
 	public Dictionary<string, string> FolderChoices { get; set; } = [];

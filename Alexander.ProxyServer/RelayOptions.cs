@@ -21,6 +21,8 @@ public sealed class RelayOptions {
 	//   "dynamodb"  a DynamoDB table that every instance shares: what AWS Lambda needs, because it starts a second instance
 	//               whenever two requests overlap. The build must have the DynamoDB package (deploy\Deploy-Aws.ps1 does that),
 	//               and the function's role must be allowed to use the table.
+	//   "file"      one instance with its table in a file under DataDir (relay-table.json): for a relay run at home (deploy\Deploy-Local.ps1).
+	//               The people it knows, what they wrote, access requests and usage counts survive a restart; no cloud is involved.
 	public string Store { get; set; } = "memory";
 
 	// The DynamoDB table (Store = dynamodb), its region (empty = the host's own, AWS_REGION), and an address for a local

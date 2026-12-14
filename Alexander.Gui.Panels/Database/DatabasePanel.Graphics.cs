@@ -107,7 +107,7 @@ public sealed partial class DatabasePanel {
 		};
 
 		chartHost.SizeChanged += (_, _) => {
-			if (chartData is not null && tab == "graphics") {
+			if (chartData is not null && IsShown("graphics")) {
 				RenderChart(chartData);
 			}
 		};

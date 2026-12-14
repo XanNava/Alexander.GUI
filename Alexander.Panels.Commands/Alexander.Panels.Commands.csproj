@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<TargetFramework>net10.0</TargetFramework>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<Nullable>enable</Nullable>
+		<RootNamespace>Alexander.Panels.Commands</RootNamespace>
+		<GenerateDocumentationFile>true</GenerateDocumentationFile>
+		<NoWarn>$(NoWarn);CS1591</NoWarn>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<ProjectReference Include="$(AlexanderRoot)/Platform/Contracts/Alexander.IDT.csproj" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<None Include="Docs\**\*.xml" />
+	</ItemGroup>
+
+</Project>

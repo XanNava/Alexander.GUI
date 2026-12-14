@@ -1,10 +1,4 @@
-<!--
-  Git repo - visuals. Saved changes show at once in the running GUI.
-  The logic (GitRepoPanel.cs) finds parts by x:Name: RepoName ("Repo: name",
-  or "Repo: None"), the optional RepoInfo (branch and commit, at the right,
-  like the terminal's columns), Folder ("Folder: ..."), and the optional
-  RepoDetail (where it is, the remote) below.
--->
+<!-- Git repo: RepoName, RepoInfo (branch and commit), Folder, RepoDetail. The logic is GitPanel.cs. -->
 <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
       Padding="6" RowSpacing="2">
@@ -15,7 +9,6 @@
     <RowDefinition Height="*" />
   </Grid.RowDefinitions>
 
-  <!-- Repo: name, then its git info at the right. -->
   <Grid ColumnSpacing="8">
     <Grid.ColumnDefinitions>
       <ColumnDefinition Width="*" />

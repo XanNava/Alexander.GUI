@@ -94,6 +94,7 @@
               <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="22" />
                 <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
               </Grid.ColumnDefinitions>
@@ -106,11 +107,23 @@
                       Foreground="{Binding RowForeground}"
                       FontFamily="Segoe MDL2 Assets" FontSize="12" Padding="5,2,5,2" MinWidth="0" MinHeight="0"
                       VerticalAlignment="Center" Background="Transparent" BorderThickness="0" />
-              <StackPanel Grid.Column="2" Margin="4,0,0,0" Opacity="{Binding NameOpacity}">
+              <!-- The worker's icon (its own, or its parent's): the picture a theme's page drew from its name, or a
+                   picture of its own; a plain tile with its first letter until the picture is there. Hidden on a
+                   worker without one. -->
+              <Grid Grid.Column="2" Width="28" Height="28" Margin="3,0,0,0" VerticalAlignment="Center"
+                    Visibility="{Binding IconVisibility}" Opacity="{Binding NameOpacity}"
+                    ToolTipService.ToolTip="{Binding IconTip}">
+                <Border Background="{Binding IconTileBrush}" CornerRadius="7" Visibility="{Binding IconLetterVisibility}">
+                  <TextBlock Text="{Binding IconLetter}" Foreground="White" FontSize="14" FontWeight="SemiBold"
+                             HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Border>
+                <Image Source="{Binding IconImage}" Stretch="Uniform" />
+              </Grid>
+              <StackPanel Grid.Column="3" Margin="4,0,0,0" Opacity="{Binding NameOpacity}">
                 <TextBlock Text="{Binding DisplayName}" Foreground="{Binding RowForeground}" TextTrimming="CharacterEllipsis" />
                 <TextBlock Text="{Binding Detail}" Foreground="{Binding RowForeground}" FontSize="11" Opacity="0.7" TextTrimming="CharacterEllipsis" />
               </StackPanel>
-              <TextBlock Grid.Column="3" Text="{Binding Indicator}" Visibility="{Binding IndicatorVisibility}"
+              <TextBlock Grid.Column="4" Text="{Binding Indicator}" Visibility="{Binding IndicatorVisibility}"
                          Foreground="{Binding RowForeground}" FontSize="13" VerticalAlignment="Center" />
             </Grid>
           </Grid>

@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
+using Alexander.Gui.Panels.Projects;
 using Alexander.Gui.Panels.Relay;
 using Alexander.Gui.Panels.Workers;
 
@@ -15,7 +16,9 @@ namespace Alexander.Gui.Panels.Phone;
 //                             POST /v1/friends/{id}/continue  let it carry on (one AI step again, with the answers)
 //
 // What a friend can ever see or do is decided here, in one place:
-//   * only workers that were shared with THEM, by an id made just for them (FriendRules.ShareId) - the real id holds the path of the worker's file;
+//   * only workers that were shared with THEM, by an id made just for them (FriendRules.ShareId) - the real id holds the path of the worker's file.
+//     "Shared with them" is the owner's ticks in the Relay panel (FriendRecord.Shares) plus what the lists reach (SharedWorkersAsync): a worker that
+//     lists them (WorkerFile.Users) and its sub-workers, and the workers of a project that lists them (Projects\ShareGraph.cs);
 //   * of a worker: its name, state, last result, the end of the last output, a TL;DR if one was already made (never a new one: that costs an AI
 //     request), and the questions its AI steps are waiting on. Not its commands, its prompts, its folder, its project, its other runs;
 //   * answering and carrying on only when the owner switched that on for this friend, only on workers with nothing risky about them (a worker that
@@ -29,6 +32,16 @@ internal sealed class PhoneFriends(PhoneContext context) {
 
 	private static readonly Regex Escapes = new(@"\x1B\[[0-9;?]*[ -/]*[@-~]|\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)|\x1B.", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 	private static readonly Regex Controls = new(@"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+	private const int MaxProjectsShown = 8;
+	private const int MaxTasksShown = 60;
+
+	// Project files, found for the share lists (Projects\ProjectIndex.cs).
+	private readonly ProjectIndex projectIndex = new(context);
+
+	// Every worker the phone layer knows, as the share graph wants them; looked at again after a few seconds (every friend's tick asks).
+	private readonly object nodesGate = new();
+	private (DateTime At, List<ShareNode> Nodes, Dictionary<string, PhoneWorker> ByPath)? nodes;
 
 	private FriendStore Store => context.RelayLink.Friends;
 
@@ -100,10 +113,11 @@ internal sealed class PhoneFriends(PhoneContext context) {
 
 		var workers = new JsonArray();
 		var left = Budget;
+		var shared = await SharedWorkersAsync(friend, token).ConfigureAwait(false);
 
-		foreach (var workerId in friend.Shares) {
-			// A worker that can't be found right now (its drive is away, it was moved) is left out, not forgotten: it is back when it is.
-			if (await context.Projects.ResolveAsync(workerId, token).ConfigureAwait(false) is not { } worker || context.Projects.Load(worker.Path) is not { } file) {
+		foreach (var worker in shared) {
+			// A worker that can't be read right now (its drive is away, it was moved) is left out, not forgotten: it is back when it is.
+			if (context.Projects.Load(worker.Path) is not { } file) {
 				continue;
 			}
 
@@ -112,13 +126,148 @@ internal sealed class PhoneFriends(PhoneContext context) {
 			workers.Add(item);
 		}
 
-		return PhoneJson.Reply(200, new JsonObject {
+		var reply = new JsonObject {
 			["v"] = 1,
 			["now"] = PhoneJson.Time(DateTimeOffset.UtcNow),
 			["friend"] = new JsonObject { ["name"] = friend.Name },
 			["canPrompt"] = friend.CanPrompt,
 			["workers"] = workers
-		});
+		};
+
+		// The projects that list them (a page that doesn't know the field ignores it).
+		if (await ProjectsForAsync(friend, shared, token).ConfigureAwait(false) is { Count: > 0 } projects) {
+			reply["projects"] = projects;
+		}
+
+		return PhoneJson.Reply(200, reply);
+	}
+
+	// --- who is shown what: the owner's ticks plus the lists ---------------------------------------------------------
+
+	// The workers shown to one friend, each once (by file): first the ones the owner ticked for them in the Relay panel (an id that can't be found
+	// right now is left out, not forgotten), then the ones the lists reach - a worker that lists them, its sub-workers, the workers of a project that
+	// lists them. Removing a user from a list takes the worker away at the next look; nothing is stored for the lists here.
+	private async Task<List<PhoneWorker>> SharedWorkersAsync(FriendRecord friend, CancellationToken token) {
+		var shared = new List<PhoneWorker>();
+		var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+		foreach (var workerId in friend.Shares) {
+			if (await context.Projects.ResolveAsync(workerId, token).ConfigureAwait(false) is { } worker && seen.Add(worker.Path)) {
+				shared.Add(worker);
+			}
+		}
+
+		var (graphNodes, byPath) = await NodesAsync(token).ConfigureAwait(false);
+
+		var projects = (await projectIndex.ListAsync(token).ConfigureAwait(false))
+			.Select(project => new ShareProject(project.Title, [.. project.Users.Select(user => user.User)], project.WorkerPaths(sharingOnly: true)))
+			.ToList();
+
+		foreach (var hit in ShareGraph.For(friend.Id, graphNodes, projects)) {
+			if (byPath.TryGetValue(hit.Key, out var worker) && seen.Add(worker.Path)) {
+				shared.Add(worker);
+			}
+		}
+
+		return shared;
+	}
+
+	// Every worker the phone layer knows: its file, its parent and the users it lists. A sub-worker that belongs to another version of its parent's
+	// conversation is not shown in the lists, so it is not shared either. A worker in two of the phone's folders (one inside the other) counts once.
+	private async Task<(List<ShareNode> Nodes, Dictionary<string, PhoneWorker> ByPath)> NodesAsync(CancellationToken token) {
+		lock (nodesGate) {
+			if (nodes is { } kept && DateTime.UtcNow - kept.At < TimeSpan.FromSeconds(5)) {
+				return (kept.Nodes, kept.ByPath);
+			}
+		}
+
+		var byPath = new Dictionary<string, PhoneWorker>(StringComparer.OrdinalIgnoreCase);
+		var files = new Dictionary<string, WorkerFile>(StringComparer.OrdinalIgnoreCase);
+		var hidden = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+		foreach (var project in await context.Projects.ListAsync(token).ConfigureAwait(false)) {
+			foreach (var worker in await context.Projects.WorkersOfAsync(project, token).ConfigureAwait(false)) {
+				if (byPath.ContainsKey(worker.Path) || context.Projects.Load(worker.Path) is not { } file) {
+					continue;
+				}
+
+				byPath[worker.Path] = worker;
+				files[worker.Path] = file;
+
+				foreach (var name in WorkerFile.OtherVersionSubs(file)) {
+					hidden.Add(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(worker.Path)!, name));
+				}
+			}
+		}
+
+		var list = new List<ShareNode>();
+
+		foreach (var (path, file) in files.Where(pair => !hidden.Contains(pair.Key))) {
+			var parent = file.Parent is { Length: > 0 } name ? System.IO.Path.Combine(System.IO.Path.GetDirectoryName(path)!, name) : null;
+			list.Add(new ShareNode(path, parent, file.Users ?? []));
+		}
+
+		lock (nodesGate) {
+			nodes = (DateTime.UtcNow, list, byPath);
+		}
+
+		return (list, byPath);
+	}
+
+	// The worker a share id names, among what is shown to this friend (their ticks and the lists).
+	private async Task<PhoneWorker?> FindSharedAsync(FriendRecord friend, string? shareId, CancellationToken token) {
+		if (string.IsNullOrEmpty(shareId)) {
+			return null;
+		}
+
+		foreach (var worker in await SharedWorkersAsync(friend, token).ConfigureAwait(false)) {
+			if (string.Equals(FriendRules.ShareId(friend.Id, worker.Id), shareId, StringComparison.Ordinal)) {
+				return worker;
+			}
+		}
+
+		return null;
+	}
+
+	// The projects that list this friend, as their page needs them: the name, the tasks (title, status, due, and whether the task is theirs - never
+	// who else it is for, never the notes) and which of the shown workers belong to it. At most a few projects and tasks: the open ones first.
+	private async Task<JsonArray> ProjectsForAsync(FriendRecord friend, List<PhoneWorker> shared, CancellationToken token) {
+		var array = new JsonArray();
+		var order = new[] { "doing", "blocked", "todo", "done" };
+		var byPath = shared.ToDictionary(worker => worker.Path, worker => worker, StringComparer.OrdinalIgnoreCase);
+
+		foreach (var project in (await projectIndex.ListAsync(token).ConfigureAwait(false)).Where(project => project.Users.Any(user => user.User == friend.Id)).Take(MaxProjectsShown)) {
+			var mine = project.Users.Where(user => user.User == friend.Id).Select(user => user.Id).ToHashSet();
+			var tasks = new JsonArray();
+
+			foreach (var task in project.Tasks.OrderBy(task => Array.IndexOf(order, task.Status)).Take(MaxTasksShown)) {
+				tasks.Add(new JsonObject {
+					["title"] = Tidy(task.Title, 200),
+					["status"] = task.Status,
+					["due"] = task.Due is { Length: > 0 } due ? Tidy(due, 10) : null,
+					["mine"] = task.Assignee is { } who && mine.Contains(who)
+				});
+			}
+
+			var workers = new JsonArray();
+
+			foreach (var path in project.WorkerPaths(sharingOnly: true)) {
+				if (byPath.TryGetValue(path, out var worker)) {
+					workers.Add(FriendRules.ShareId(friend.Id, worker.Id));
+				}
+			}
+
+			array.Add(new JsonObject {
+				["id"] = FriendRules.ShareId(friend.Id, "project|" + project.File.ToLowerInvariant()),
+				["name"] = Tidy(project.Title, 80),
+				["open"] = project.Tasks.Count(task => task.Status != "done"),
+				["done"] = project.Tasks.Count(task => task.Status == "done"),
+				["tasks"] = tasks,
+				["workers"] = workers
+			});
+		}
+
+		return array;
 	}
 
 	private JsonObject ShareItem(FriendRecord friend, PhoneWorker worker, WorkerFile file, bool withOutput) {
@@ -267,11 +416,7 @@ internal sealed class PhoneFriends(PhoneContext context) {
 			return ((403, PhoneJson.Error("you can look at this, not answer it")), null);
 		}
 
-		if (body is null || FriendRules.FindShare(friend, FriendRules.Str(body, "worker")) is not { } workerId) {
-			return ((404, PhoneJson.Error("that worker isn't shared with you")), null);
-		}
-
-		if (await context.Projects.ResolveAsync(workerId, token).ConfigureAwait(false) is not { } worker || context.Projects.Load(worker.Path) is not { } file) {
+		if (body is null || await FindSharedAsync(friend, FriendRules.Str(body, "worker"), token).ConfigureAwait(false) is not { } worker || context.Projects.Load(worker.Path) is not { } file) {
 			return ((404, PhoneJson.Error("that worker isn't shared with you")), null);
 		}
 

@@ -8,11 +8,16 @@ namespace Alexander.Gui.Panels.Relay;
 internal sealed class RelayTargetConfig {
 	public string Name { get; set; } = "";
 
-	// ibm | aws | azure | other - only a label for the panel.
+	// ibm | aws | azure | local | other - a label for the panel. "local" is a relay run on this PC for testing at home (Deploy-Local.ps1): friend links leave it out
+	// while any other relay is on, so a link made now still works away from home.
 	public string Kind { get; set; } = "other";
 
 	// https://host (http only to this PC, for tests).
 	public string Url { get; set; } = "";
+
+	// For a relay on this PC: the https address phones and friends reach it by (a Tailscale "serve" in front of it), while Url (loopback) is what this PC uses.
+	// Empty for every other relay: people use Url.
+	public string PublicUrl { get; set; } = "";
 	public bool Enabled { get; set; } = true;
 
 	public string AgentKeyId { get; set; } = "";
@@ -73,6 +78,19 @@ internal sealed partial class RelayStore(string folder) {
 		}
 
 		if (uri.Scheme != Uri.UriSchemeHttps && !(uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback)) {
+			return null;
+		}
+
+		return uri.GetLeftPart(UriPartial.Authority).ToLowerInvariant();
+	}
+
+	// The address people outside this PC use: "" (none), or a plain https address; null when it is something else (a path, a login, http).
+	public static string? NormalizePublicUrl(string text) {
+		if (string.IsNullOrWhiteSpace(text)) {
+			return "";
+		}
+
+		if (!Uri.TryCreate(text.Trim(), UriKind.Absolute, out var uri) || uri.UserInfo.Length > 0 || uri.Scheme != Uri.UriSchemeHttps || uri.AbsolutePath != "/" || uri.Query.Length > 0 || uri.Fragment.Length > 0) {
 			return null;
 		}
 
@@ -159,6 +177,23 @@ internal sealed partial class RelayStore(string folder) {
 					continue;
 				}
 
+				// A public address for a server that is already here ({"version":1,"name","publicUrl"}: what Deploy-Local.ps1 -Update leaves when it was
+				// given a new one). An empty one takes the address away again.
+				if (Text("agentKey").Length == 0 && Text("phoneKey").Length == 0 && Text("widgetKey").Length == 0 && root.TryGetProperty("publicUrl", out _)) {
+					var current = Load();
+
+					if (!ValidName(name) || current.Targets.FirstOrDefault(item => item.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) is not { } known || NormalizePublicUrl(Text("publicUrl")) is not { } address) {
+						done.Add($"{Path.GetFileName(file)}: a public address for a server this PC doesn't have, or not a plain https address, left alone");
+						continue;
+					}
+
+					known.PublicUrl = address;
+					Save(current);
+					File.Delete(file);
+					done.Add($"{name}: public address {(address.Length == 0 ? "removed" : "set")}");
+					continue;
+				}
+
 				if (!ValidName(name) || url is null || Text("agentKey").Length == 0 || Text("phoneKey").Length == 0) {
 					done.Add($"{Path.GetFileName(file)}: not a usable target (name, https address, agentKey and phoneKey are needed), left alone");
 					continue;
@@ -175,6 +210,11 @@ internal sealed partial class RelayStore(string folder) {
 				target.AdminKey = Text("adminKey");
 				target.PhoneKeyId = Text("phoneKeyId");
 				target.PhoneKey = Text("phoneKey");
+
+				// Optional: the https address people use for a relay on this PC (a bad one is ignored; the one it had stays).
+				if (root.TryGetProperty("publicUrl", out _) && NormalizePublicUrl(Text("publicUrl")) is { } publicAddress) {
+					target.PublicUrl = publicAddress;
+				}
 
 				// Optional: a server deployed before the widget existed has none (and keeps the one it had if this file has none).
 				if (Text("widgetKey").Length > 0) {

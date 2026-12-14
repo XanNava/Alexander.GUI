@@ -238,7 +238,7 @@ internal sealed partial class RelayAgent : IDisposable {
 
 		foreach (var target in Snapshot().Where(item => item.Config.Enabled && item.Config.PhoneKey.Length > 0)) {
 			if (Read(target.Config.PhoneKey) is { Length: > 0 } key) {
-				list.Add(new JsonObject { ["name"] = target.Name, ["url"] = target.Url, ["key"] = key });
+				list.Add(new JsonObject { ["name"] = target.Name, ["url"] = target.PublicUrl, ["key"] = key });
 			}
 		}
 
@@ -259,7 +259,7 @@ internal sealed partial class RelayAgent : IDisposable {
 
 		foreach (var target in Snapshot().Where(item => item.Config.Enabled)) {
 			if (target.Config.WidgetKey.Length > 0 && Read(target.Config.WidgetKey) is { Length: > 0 } key) {
-				list.Add(new JsonObject { ["name"] = target.Name, ["url"] = target.Url, ["key"] = key });
+				list.Add(new JsonObject { ["name"] = target.Name, ["url"] = target.PublicUrl, ["key"] = key });
 			}
 		}
 
@@ -598,7 +598,7 @@ internal sealed partial class RelayAgent : IDisposable {
 
 			// The note for the phones still on the old target goes out beside the new work, not before it: a relay that is down
 			// would otherwise hold things up for its whole timeout.
-			_ = Task.Run(() => PutAsync(previous, "/v1/agent/handoff", new JsonObject { ["to"] = new JsonArray(target.Url), ["reason"] = why }, token), token);
+			_ = Task.Run(() => PutAsync(previous, "/v1/agent/handoff", new JsonObject { ["to"] = new JsonArray(target.PublicUrl), ["reason"] = why }, token), token);
 		}
 		else {
 			Log($"working through {target.Name}");
@@ -973,5 +973,6 @@ internal sealed partial class RelayAgent : IDisposable {
 		public int LastUptimeS { get; set; }
 		public DateTimeOffset NextProfiles { get; set; }
 		public bool FriendsUnsupported { get; set; }
+		public DateTimeOffset NextFriendsProbe { get; set; }
 	}
 }

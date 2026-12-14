@@ -44,6 +44,28 @@ public static class PhoneApi {
 		}
 	}
 
+	// Whether the web app can find this worker: its folder is one of the projects the phone side lists (a Folders filter, or a folder a Workers list has an
+	// order for). Null when the phone side isn't attached (nothing can be said). The Projects panel shows it beside each worker, since a worker the web app
+	// can't find is never shown to anyone, whatever the project says.
+	internal static async Task<bool?> KnowsWorkerAsync(string path, CancellationToken token) {
+		PhoneContext? context;
+
+		lock (Gate) {
+			context = current;
+		}
+
+		if (context is null) {
+			return null;
+		}
+
+		try {
+			return await context.Projects.FindByPathAsync(path, token).ConfigureAwait(false) is not null;
+		}
+		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or JsonException) {
+			return null;
+		}
+	}
+
 	public static async Task<(int Status, string Json)> HandleAsync(string method, string path, string query, string body, string who, bool stepUp, CancellationToken token) {
 		PhoneContext? context;
 

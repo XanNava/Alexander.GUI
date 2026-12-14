@@ -64,6 +64,9 @@ internal interface IWorkbench {
 	// The hot-loaded panels (command windows show theirs inside them).
 	PanelCatalog HotPanels { get; }
 
+	// The hot-loaded tab bar (the Alexander.Gui.Chrome project).
+	ChromeCatalog HotChrome { get; }
+
 	// A command window's Shell exited or was restarted: its views go too.
 	void CloseViewsOf(CommandPanel owner);
 

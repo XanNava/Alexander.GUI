@@ -33,6 +33,11 @@ internal sealed record DbSummary(
 
 	public const string Extension = ".adb";
 
+	// A project file (Projects\ProjectFile.cs) is a database of its own kind: the same JSON, listed in the Folders tree beside the .adb files.
+	public const string ProjectExtension = ".apj";
+
+	public static readonly string[] Extensions = [Extension, ProjectExtension];
+
 	public int TotalRows => Tables.Sum(table => table.Rows);
 
 	// The tables' groups in the order they first appear, the Keys group (the root) first.

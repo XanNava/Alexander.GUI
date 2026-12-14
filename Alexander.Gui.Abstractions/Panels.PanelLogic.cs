@@ -89,6 +89,13 @@ public abstract class PanelLogic : IDisposable {
 			?? throw new InvalidOperationException($"That XAML has no {typeof(T).Name} named '{name}'.");
 	}
 
+	// A command of the panel's package that is only for its view (its Commands project declares it
+	// with Gui(...)): "view", with its flags by name, no dashes. Already logged. Return what to
+	// tell the caller, or null; throw to say it couldn't be done. Not handling it is an error.
+	public virtual Task<string?> OnGuiCommandAsync(string command, IReadOnlyDictionary<string, string> arguments) {
+		throw new NotSupportedException($"The {GetType().Name} panel doesn't handle '{command}'.");
+	}
+
 	// --- loading and user input ----------------------------------------------------
 
 	// The panel's loading state (IPanelLoading): Loading.Begin("what", progress) greys the

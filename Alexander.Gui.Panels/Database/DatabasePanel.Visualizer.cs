@@ -18,7 +18,8 @@ namespace Alexander.Gui.Panels.Database;
 //     references between tables that are both in the fan.
 //   * The dot on top of every bubble is a + : it lists the tables not in the fan yet (the ones this
 //     table is connected to first) and adds the one you pick to this bubble's fan.
-//   * Click a bubble to make its table the one the tabs show; double-click to open it in the Table tab;
+//   * Click a bubble to make its table the one the tabs show (the Table view's Active / Selected toggle: on Active the
+//     bubble is only marked and the tabs stay on the table in the Table box - PickBubble); double-click to open it in the Table tab;
 //     right-click for Make root, Add its connections, Remove. Root, Expand all, Reset, – + Fit choose
 //     what's in the fan and how big it is. The fan is kept for each database.
 //   * The +/- under a bubble opens it out or shrinks it; a table whose rows have databases of their own (the
@@ -34,8 +35,10 @@ public sealed partial class DatabasePanel {
 	private Button fanFit = null!;
 	private ScrollViewer fanScroll = null!;
 	private Canvas fanCanvas = null!;
-	private TextBlock fanNote = null!;
 	private bool updatingFan;
+
+	// The bubble clicked while the Table view is on Active: marked, but the tabs stay on the Table box's table.
+	private string? graphPick;
 	private readonly Dictionary<string, Ellipse> fanBubbles = new(StringComparer.OrdinalIgnoreCase);
 
 	private void AttachVisualizer() {
@@ -47,7 +50,6 @@ public sealed partial class DatabasePanel {
 		fanFit = Part<Button>("FanFit");
 		fanScroll = Part<ScrollViewer>("FanScroll");
 		fanCanvas = Part<Canvas>("FanCanvas");
-		fanNote = Part<TextBlock>("FanNote");
 
 		fanRoot.SelectionChanged += (_, _) => {
 			if (!updatingFan && fanRoot.SelectedItem is string root) {
@@ -67,7 +69,7 @@ public sealed partial class DatabasePanel {
 		};
 
 		fanScroll.SizeChanged += (_, _) => {
-			if (tab == "visualizer" && info?.Exists == true) {
+			if (IsShown("visualizer") && info?.Exists == true) {
 				RenderFan();
 			}
 		};
@@ -82,7 +84,6 @@ public sealed partial class DatabasePanel {
 	private void StyleVisualizer() {
 		fanScroll.BorderBrush = Host.Theme.Border;
 		fanScroll.Background = Host.Theme.Surface;
-		fanNote.Foreground = Host.Theme.Muted;
 	}
 
 	private void Zoom(double factor) {
@@ -282,7 +283,17 @@ public sealed partial class DatabasePanel {
 		fanBubbles.Clear();
 
 		if (info is null || info.Tables.Count == 0) {
-			fanNote.Text = "This database has no tables yet: add one with + Table, then point columns at other tables to see them here.";
+			// The one line that stays: with no tables there is nothing else to look at.
+			var empty = new TextBlock {
+				Text = "This database has no tables yet: add one with + Table, then point columns at other tables to see them here.",
+				TextWrapping = TextWrapping.Wrap,
+				Width = Math.Max(160, fanScroll.ActualWidth - 40),
+				Foreground = Host.Theme.Muted
+			};
+
+			Canvas.SetLeft(empty, 12);
+			Canvas.SetTop(empty, 12);
+			fanCanvas.Children.Add(empty);
 			return;
 		}
 
@@ -352,13 +363,6 @@ public sealed partial class DatabasePanel {
 			}
 		}
 
-		var root = fan[0].Table;
-		fanNote.Text = $"Root: {root}. {fan.Count} of {info.Tables.Count} tables shown. A line is a reference (the arrow ends at the table that's pointed at; the name is the column that points); dashed ones are other references between tables in the fan. "
-			+ "Click a bubble to pick its table, double-click to open it, right-click for more; the + on top makes a new table linked to that bubble (right-click the + to add one that exists already). "
-			+ "The +/– under a bubble opens it out (the tables connected to it, or its sub graphs) or shrinks it back."
-			+ (subs.Count > 0 || fan.Any(node => SubCount(node.Table) > 0)
-				? " The small bubbles are sub graphs: a panel's or a worker's own database (double-click opens it). A worker opens out into what each of its steps returned (red: it failed), a step into its todos and questions, and ◂ v3 ▸ on an open worker picks which version of it is shown."
-				: "");
 	}
 
 	private static string Key(string a, string b) => string.Compare(a, b, StringComparison.OrdinalIgnoreCase) < 0 ? $"{a}|{b}" : $"{b}|{a}";
@@ -434,13 +438,13 @@ public sealed partial class DatabasePanel {
 	private void Bubble(FanPlacement placement, Vector2 centre, float diameter, bool root) {
 		var theme = Host.Theme;
 		var table = info?.Table(placement.Table);
-		var selected = placement.Table.Equals(currentTable, StringComparison.OrdinalIgnoreCase);
+		var (stroke, thickness) = BubbleRing(placement.Table, root);
 		var face = new Ellipse {
 			Width = diameter,
 			Height = diameter,
 			Fill = theme.Surface,
-			Stroke = selected || root ? theme.Accent : theme.Muted,
-			StrokeThickness = root ? 3.5 : selected ? 3 : 1.5
+			Stroke = stroke,
+			StrokeThickness = thickness
 		};
 
 		fanBubbles[placement.Table] = face;
@@ -477,10 +481,7 @@ public sealed partial class DatabasePanel {
 		var tableName = placement.Table;
 
 		// One tap picks the table (in place: a re-draw would lose the second tap of a double-click).
-		bubble.Tapped += (_, _) => {
-			PickTable(tableName);
-			Highlight();
-		};
+		bubble.Tapped += (_, _) => PickBubble(tableName);
 
 		bubble.DoubleTapped += (_, e) => {
 			e.Handled = true;
@@ -525,6 +526,34 @@ public sealed partial class DatabasePanel {
 		}
 	}
 
+	// A bubble was clicked. Selected (the Table view's toggle): its table becomes the one the tabs show, and the tabs that
+	// show a table are read again at once (the bubbles stay as they are: a redraw would lose the second tap of a
+	// double-click). Active: the bubble is only marked, and the tabs stay on the Table box's table.
+	private void PickBubble(string name) {
+		if (state.FollowSelected) {
+			graphPick = null;
+
+			if (!name.Equals(currentTable, StringComparison.OrdinalIgnoreCase)) {
+				PickTable(name);
+				Do(() => ShowTabContentAsync(["table", "graphics", "references"]), "Showing the table");
+			}
+		}
+		else {
+			graphPick = name;
+		}
+
+		Highlight();
+	}
+
+	// The ring round a bubble: the root's is the heaviest; the marked bubble (the one clicked, or else the table the tabs
+	// show) is accent; on Active the Table box's table keeps a thinner accent ring while another bubble is marked.
+	private (Brush Stroke, double Thickness) BubbleRing(string name, bool root) {
+		var theme = Host.Theme;
+		var marked = name.Equals(graphPick ?? currentTable, StringComparison.OrdinalIgnoreCase);
+		var shown = name.Equals(currentTable, StringComparison.OrdinalIgnoreCase);
+		return (marked || shown || root ? theme.Accent : theme.Muted, root ? 3.5 : marked ? 3 : shown ? 2 : 1.5);
+	}
+
 	// Makes a table the one the tabs show, without redrawing anything.
 	private void PickTable(string name) {
 		if (name.Equals(currentTable, StringComparison.OrdinalIgnoreCase)) {
@@ -548,10 +577,9 @@ public sealed partial class DatabasePanel {
 		var root = Fan().FirstOrDefault()?.Table;
 
 		foreach (var (name, face) in fanBubbles) {
-			var isRoot = name.Equals(root, StringComparison.OrdinalIgnoreCase);
-			var selected = name.Equals(currentTable, StringComparison.OrdinalIgnoreCase);
-			face.Stroke = selected || isRoot ? Host.Theme.Accent : Host.Theme.Muted;
-			face.StrokeThickness = isRoot ? 3.5 : selected ? 3 : 1.5;
+			var (stroke, thickness) = BubbleRing(name, name.Equals(root, StringComparison.OrdinalIgnoreCase));
+			face.Stroke = stroke;
+			face.StrokeThickness = thickness;
 		}
 	}
 

@@ -70,6 +70,11 @@ internal sealed class GuiSettings {
 	// this many minutes (0 = never), and ends with the next input. Edit settings.json to change it.
 	public int AutoSleepMinutes { get; set; } = 60;
 
+	// When a tab group's tabs don't fit its width: "menu" (the default) - one row that scrolls, and a
+	// list button at its end with every tab; "rows" - they wrap onto more rows (the rows under an open
+	// tab group's own are hidden, so the group's tabs come right after its row).
+	public string TabOverflow { get; set; } = "menu";
+
 	// The Shell to launch per command window: its executable, its .dll, or
 	// its .csproj (run with "dotnet run" - slower to start). Null means
 	// the path baked in from Directory.Build.props.
@@ -81,6 +86,7 @@ internal sealed class GuiSettings {
 	public GuiSettings Normalize() {
 		Theme = Theme is "light" ? "light" : "dark";
 		Backdrop = Backdrop is "mica" or "acrylic" or "clear" ? Backdrop : "none";
+		TabOverflow = TabOverflow is "rows" ? "rows" : "menu";
 		Opacity = Math.Clamp(Opacity, 0, 100);
 		Diffuse = Math.Round(Math.Clamp(Diffuse, 0, 1), 1);
 		FontSize = Math.Clamp(FontSize, 8, 32);
@@ -229,6 +235,10 @@ internal sealed class TabStackState {
 	public int Front { get; set; }
 	public string? Name { get; set; }
 	public bool Open { get; set; }
+
+	// The group's own icon (hex code point) and colour (#RRGGBB); null = the default.
+	public string? Icon { get; set; }
+	public string? Color { get; set; }
 }
 
 internal sealed class FloatingState {

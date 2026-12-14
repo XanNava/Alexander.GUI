@@ -14,6 +14,30 @@ internal sealed partial class RelayAgent {
 	private readonly HashSet<string> noFriends = new(StringComparer.OrdinalIgnoreCase);
 	private long broadcastStamp;
 	private volatile bool profilesNow;
+	private volatile bool requestsNow;
+	private volatile IReadOnlyList<ThemeChoice> themes = FriendRules.BuiltInThemes;
+	private RequestStore? requestStore;
+	private readonly object requestGate = new();
+	private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Connection, FriendExtras> extras = new();
+
+	// What this agent keeps per relay that the connection itself doesn't (the requests box and the list of looks: when to look next, and whether this
+	// relay is too old to have a requests box).
+	private sealed class FriendExtras {
+		public DateTimeOffset NextRequests, NextThemes;
+		public bool RequestsUnsupported;
+	}
+
+	// What the friends wrote to the owner, kept on this PC (the Users panel shows it; nothing here ever hands it to an AI or a worker).
+	public RequestStore Requests {
+		get {
+			lock (requestGate) {
+				return requestStore ??= new RequestStore(store.Folder);
+			}
+		}
+	}
+
+	// The looks the relay in use has (or the built-in two until it says).
+	public IReadOnlyList<ThemeChoice> Themes() => themes;
 
 	public FriendStore Friends => friends;
 
@@ -24,14 +48,52 @@ internal sealed partial class RelayAgent {
 		}
 	}
 
-	// The servers a new friend's link can point at: every one that is switched on (name and address).
-	public List<(string Name, string Url)> FriendTargets() => [.. Snapshot().Where(target => target.Config.Enabled).Select(target => (target.Name, target.Url))];
+	// The servers a new friend's link can point at: every one that is switched on (name and address people use). A relay run on this PC ("local", for testing at
+	// home) is left out while any other one is on, so a link made now still works for a friend who is away; with only the local one on, it is the link.
+	public List<(string Name, string Url)> FriendTargets() {
+		var on = Snapshot().Where(target => target.Config.Enabled).ToList();
+		var chosen = on.Any(target => target.Config.Kind != "local") ? on.Where(target => target.Config.Kind != "local") : on;
+		return [.. chosen.Select(target => (target.Name, target.PublicUrl))];
+	}
+
+	// Which kind of friend link does the page on this relay read? The page is a static file that ships with the relay, so one deployed before 2026-12-11 reads only
+	// /friend#<code>. /relay.json (open, no key) lists what the page reads: "p" is /f/<token> (the link made now), "k" is /friend?k=<code>. Anything else - an old
+	// relay, one that can't be reached - gives "#", which every version of the page reads: a link never opens an empty page.
+	public async Task<string> FriendLinkKindAsync(string url, CancellationToken token) {
+		try {
+			var result = await wire.SendAsync(url, HttpMethod.Get, "/relay.json", "", null, TimeSpan.FromSeconds(6), token).ConfigureAwait(false);
+
+			if (result.Status == 200 && result.Json is { } json) {
+				var kinds = json["links"] is JsonArray list ? list.OfType<JsonValue>().Select(value => value.TryGetValue<string>(out var kind) ? kind : "").ToList() : [];
+
+				if (kinds.Contains("p")) {
+					return "p";
+				}
+
+				if (kinds.Contains("k") || json["link"] is JsonValue old && old.TryGetValue<string>(out var one) && one == "k") {
+					return "k";
+				}
+			}
+		}
+		catch (OperationCanceledException) when (!token.IsCancellationRequested) {
+			// Too slow: the link every page reads.
+		}
+		catch (Exception exception) when (exception is HttpRequestException or ObjectDisposedException or InvalidOperationException) {
+			// Not reachable: the same.
+		}
+
+		return "#";
+	}
 
 	// A line in the agent's log, for the panel (what was done to friends: never a key).
 	public void Note(string text) => Log(text);
 
 	// Look at what the friends did now (the panel's refresh): the names they gave, when they came.
-	public void RequestFriendProfiles() => profilesNow = true;
+	public void RequestFriendProfiles() {
+		profilesNow = true;
+		requestsNow = true;
+		accessNow = true;
+	}
 
 	// A friend's token stops working (everywhere the agent can reach, now), what was put out for it is overwritten, and the key id goes on the revoked
 	// list too, which every relay is given each time the PC connects - so even a relay that was off meanwhile refuses it as soon as the PC is back.
@@ -63,12 +125,18 @@ internal sealed partial class RelayAgent {
 	// Once in each round of the state loop: register the friends' keys at this relay when it hasn't had them (a new connection, a change, a relay that
 	// restarted and forgot), and now and then read the friends' names back.
 	private async Task FriendsTickAsync(Connection c, CancellationToken token) {
-		if (c.FriendsUnsupported) {
-			return;
-		}
-
 		var target = c.Target;
 		var now = DateTimeOffset.UtcNow;
+
+		if (c.FriendsUnsupported) {
+			// A relay that didn't know friends may have been deployed since: look again once a minute, not only at the next connection (or the panel
+			// keeps saying "needs an update" until Alexander is restarted or the relay is switched off and on).
+			if (now < c.NextFriendsProbe) {
+				return;
+			}
+
+			c.FriendsUnsupported = false;
+		}
 		var restarted = c.LastUptimeS > 0 && target.UptimeS < c.LastUptimeS;
 		c.LastUptimeS = target.UptimeS;
 		var stamp = friends.Stamp;
@@ -96,12 +164,29 @@ internal sealed partial class RelayAgent {
 
 			c.FriendsSent = stamp;
 
+			lock (gate) {
+				noFriends.Remove(target.Name);
+			}
+
 			if (count > 0 || restarted) {
 				Log($"{target.Name}: {count} friend key{(count == 1 ? "" : "s")} registered");
 			}
 		}
 
-		if (c.FriendsSent == 0 || friends.Count == 0 || (!profilesNow && now < c.NextProfiles)) {
+		if (c.FriendsSent == 0) {
+			return;
+		}
+
+		await ThemesTickAsync(c, now, token).ConfigureAwait(false);
+		await AccessTickAsync(c, now, token).ConfigureAwait(false);
+
+		if (friends.Count == 0) {
+			return;
+		}
+
+		await RequestsTickAsync(c, now, token).ConfigureAwait(false);
+
+		if (!profilesNow && now < c.NextProfiles) {
 			return;
 		}
 
@@ -114,14 +199,123 @@ internal sealed partial class RelayAgent {
 		}
 	}
 
-	private void MarkFriendsUnsupported(Connection c) {
-		c.FriendsUnsupported = true;
+	// The looks this relay has: for the owner's choice of one per friend. An older relay doesn't answer (404): the built-in list stays.
+	private async Task ThemesTickAsync(Connection c, DateTimeOffset now, CancellationToken token) {
+		var extra = extras.GetOrCreateValue(c);
 
-		lock (gate) {
-			noFriends.Add(c.Target.Name);
+		if (now < extra.NextThemes) {
+			return;
 		}
 
-		Log($"{c.Target.Name}: this relay doesn't know friends yet (deploy it again to get them); everything else works as before");
+		extra.NextThemes = now + TimeSpan.FromMinutes(5);
+		var read = await wire.SendAsync(c.Target.Url, HttpMethod.Get, "/v1/themes", c.Target.AgentKey, null, TimeSpan.FromSeconds(15), token).ConfigureAwait(false);
+
+		if (!read.Ok || read.Json?["themes"] is not JsonArray list) {
+			return;
+		}
+
+		var found = new List<ThemeChoice>();
+
+		foreach (var item in list.OfType<JsonObject>().Take(24)) {
+			var id = FriendRules.Str(item, "id");
+
+			if (!FriendRules.ValidTheme(id) || found.Any(theme => theme.Id == id)) {
+				continue;
+			}
+
+			var name = FriendText.Clean(FriendRules.Str(item, "name"), 40);
+			found.Add(new ThemeChoice(id!, name.Length > 0 ? name : id!, FriendText.Clean(FriendRules.Str(item, "description"), 160)));
+		}
+
+		if (found.Count > 0) {
+			themes = found;
+		}
+	}
+
+	// What the friends wrote: fetched (every minute, sooner while the phone app is open), kept on this PC, THEN the relay is told it can let go of them.
+	// Nothing here reads, runs or forwards what was written: it is only stored, for the owner to read in the Users panel.
+	private async Task RequestsTickAsync(Connection c, DateTimeOffset now, CancellationToken token) {
+		var extra = extras.GetOrCreateValue(c);
+
+		if (!requestsNow && now < extra.NextRequests) {
+			return;
+		}
+
+		requestsNow = false;
+		var target = c.Target;
+		extra.NextRequests = now + (extra.RequestsUnsupported ? TimeSpan.FromMinutes(10) : TimeSpan.FromSeconds(target.PhonePresent ? 20 : 60));
+		var read = await wire.SendAsync(target.Url, HttpMethod.Get, "/v1/agent/guest-requests", target.AgentKey, null, TimeSpan.FromSeconds(15), token).ConfigureAwait(false);
+
+		if (read.Status == 404) {
+			if (!extra.RequestsUnsupported) {
+				Log($"{target.Name}: this relay has no box for friends' requests yet (deploy it again to get one)");
+			}
+
+			extra.RequestsUnsupported = true;
+			return;
+		}
+
+		if (!read.Ok || read.Json?["requests"] is not JsonArray list) {
+			return;
+		}
+
+		extra.RequestsUnsupported = false;
+		var known = friends.List().Select(friend => friend.Id).ToHashSet(StringComparer.Ordinal);
+		var fresh = new List<FriendRequest>();
+		var ids = new JsonArray();
+
+		foreach (var item in list.OfType<JsonObject>().Take(100)) {
+			var id = FriendRules.Str(item, "id");
+
+			if (!FriendRules.ValidRequestId(id)) {
+				continue;
+			}
+
+			// Whatever arrives is let go of at the relay once it is kept here, or dropped here (an unknown friend, a bad type, nothing written).
+			ids.Add(id);
+			var guest = FriendRules.Str(item, "guest") ?? "";
+			var type = FriendRules.Str(item, "type") ?? "";
+			var text = FriendText.CleanMultiline(FriendRules.Str(item, "text"), FriendRules.MaxRequestChars);
+
+			if (known.Contains(guest) && FriendRules.RequestTypes.Contains(type) && text.Length > 0) {
+				var at = DateTimeOffset.TryParse(FriendRules.Str(item, "at"), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var when) ? when : now;
+				fresh.Add(new FriendRequest { Id = id!, FriendId = guest, Type = type, Text = text, At = at, Received = now });
+			}
+		}
+
+		var added = Requests.Add(fresh);
+
+		if (ids.Count > 0) {
+			var ack = await wire.SendAsync(target.Url, HttpMethod.Post, "/v1/agent/guest-requests/ack", target.AgentKey, new JsonObject { ["ids"] = ids }.ToJsonString(), TimeSpan.FromSeconds(15), token).ConfigureAwait(false);
+
+			if (!ack.Ok) {
+				Log($"{target.Name}: the relay couldn't be told the requests arrived ({ack.Status}); they are not counted twice");
+			}
+		}
+
+		if (added > 0) {
+			Log($"{added} new request{(added == 1 ? "" : "s")} from friends");
+		}
+	}
+
+	private void MarkFriendsUnsupported(Connection c) {
+		c.FriendsUnsupported = true;
+		c.NextFriendsProbe = DateTimeOffset.UtcNow.AddMinutes(1);
+		NoteFriendsUnsupported(c.Target.Name);
+	}
+
+	// The server goes on the "doesn't know friends yet" list (the panel says so), and the log says what to do about it - once, however it was found out
+	// (the state loop's registration or the broadcast of a change).
+	private void NoteFriendsUnsupported(string name) {
+		bool first;
+
+		lock (gate) {
+			first = noFriends.Add(name);
+		}
+
+		if (first) {
+			Log($"{name}: this relay doesn't know friends yet (deploy it again to get them); everything else works as before");
+		}
 	}
 
 	// A change of friends (one made or taken away, an expiry) goes to every server that is switched on, not only the one in use: a standby one would
@@ -142,10 +336,7 @@ internal sealed partial class RelayAgent {
 			var result = await wire.SendAsync(target.Url, HttpMethod.Put, "/v1/agent/guests", target.AgentKey, json, TimeSpan.FromSeconds(15), token).ConfigureAwait(false);
 
 			if (result.Status == 404) {
-				lock (gate) {
-					noFriends.Add(target.Name);
-				}
-
+				NoteFriendsUnsupported(target.Name);
 				continue;
 			}
 

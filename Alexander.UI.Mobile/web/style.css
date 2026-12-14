@@ -188,7 +188,30 @@ dialog li { margin: 4px 0; }
 .tldr ul { margin: 6px 0 0; padding-left: 18px; color: var(--dim); font-size: .92rem; }
 .card details { margin-top: 8px; }
 .card summary { cursor: pointer; color: var(--dim); min-height: 32px; display: flex; align-items: center; }
+/* A project shared with them: its tasks, above the workers. */
+.proj .pkind { font-size: .72rem; font-weight: 700; letter-spacing: .05em; color: var(--accent); }
+.ptasks { list-style: none; margin: 8px 0 0; padding: 0; }
+.ptask { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; padding: 6px 0; border-top: 1px solid var(--line); }
+.ptask .pst { font-size: .72rem; font-weight: 700; padding: 1px 7px; border-radius: 6px; background: var(--panel-2); color: var(--dim); }
+.ptask.p-doing .pst { color: var(--run); }
+.ptask.p-blocked .pst { color: var(--fail); }
+.ptask.p-done .pst { color: var(--ok); }
+.ptask .ptt { flex: 1 1 12em; min-width: 0; white-space: pre-wrap; word-break: break-word; }
+.ptask.p-done .ptt { color: var(--dim); text-decoration: line-through; }
+.ptask .pdue { color: var(--dim); font-size: .85rem; }
+.ptask .pdue.late { color: var(--fail); }
+.ptask .pyou { font-size: .72rem; font-weight: 700; color: var(--accent); }
 .qs { margin-top: 8px; }
 .q { padding: 6px 0; border-top: 1px solid var(--line); }
 .q .qtext { white-space: pre-wrap; word-break: break-word; }
 .q .ans { margin-top: 2px; padding: 6px 10px; border-radius: 8px; background: #10141a; color: var(--ok); white-space: pre-wrap; word-break: break-word; }
+
+/* the menu may be longer than a short screen */
+.menu { max-height: calc(100vh - 72px); overflow-y: auto; }
+.menu .looks { padding: 2px 0 4px; }
+.menu .looks .sub { padding: 2px 12px; }
+.menu button.look[aria-checked="true"]::before { content: "\2713  "; color: var(--accent); }
+.menu button.look[aria-checked="false"]::before { content: "\2003\00a0"; }
+select { min-height: var(--tap); }
+.promptbox { margin: 8px 0; padding: 8px 10px; border: 1px dashed var(--line); border-radius: 10px; }
+.promptbox[hidden] { display: none; }

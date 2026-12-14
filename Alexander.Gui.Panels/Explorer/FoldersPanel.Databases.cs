@@ -1,4 +1,5 @@
 using Alexander.Gui.Panels.Database;
+using Alexander.Gui.Panels.Projects;
 
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
@@ -18,10 +19,12 @@ namespace Alexander.Gui.Panels.Explorer;
 //             ▸ File              kind, when it was made, how big
 public sealed partial class FoldersPanel {
 	private const string DatabasePanelId = "database";
+	private const string ProjectsPanelId = "projects";
 
 	private const string DbSymbol = "🗄";
 	private const string GroupSymbol = "❖";
 	private const string TableSymbol = "▦";
+	private const string ProjectSymbol = "📋";
 	private const string KeysSymbol = "🔑";
 	private const string ColumnSymbol = "▫";
 	private const string DetailSymbol = "·";
@@ -29,8 +32,11 @@ public sealed partial class FoldersPanel {
 	// --- which paths are databases ------------------------------------------------------------
 
 	private static bool IsDbPath(string path) {
-		return path.EndsWith(DbSummary.Extension, StringComparison.OrdinalIgnoreCase);
+		return DbSummary.Extensions.Any(extension => path.EndsWith(extension, StringComparison.OrdinalIgnoreCase));
 	}
+
+	// A project file: a database of its own kind (tasks, users, workers) that opens in the Projects panel.
+	private static bool IsProjectFile(string path) => ProjectFile.IsProjectPath(path);
 
 	private static bool IsAlexanderFile(string path) {
 		try {
@@ -69,6 +75,10 @@ public sealed partial class FoldersPanel {
 			return AlexanderStateDb.AlexanderKind;
 		}
 
+		if (IsProjectFile(file)) {
+			return ProjectFile.Kind;
+		}
+
 		try {
 			return AlexanderStateDb.IsPanelDatabase(file) ? AlexanderStateDb.PanelKind : AlexanderStateDb.IsWorkerDatabase(file) ? AlexanderStateDb.WorkerKind : null;
 		}
@@ -83,7 +93,7 @@ public sealed partial class FoldersPanel {
 	private TreeViewNode CreateDbNode(string file, string? label = null, string? kind = null) {
 		var entry = new DbEntry(DbPart.Database, label ?? DbLabel(file), file) {
 			Kind = kind ?? KindOfFile(file),
-			Symbol = DbSymbol,
+			Symbol = IsProjectFile(file) ? ProjectSymbol : DbSymbol,
 			Tip = file
 		};
 
@@ -91,6 +101,7 @@ public sealed partial class FoldersPanel {
 			AlexanderStateDb.AlexanderKind => "app state",
 			AlexanderStateDb.PanelKind => "panel",
 			AlexanderStateDb.WorkerKind => "worker",
+			ProjectFile.Kind => "project",
 			_ => ""
 		};
 
@@ -165,6 +176,13 @@ public sealed partial class FoldersPanel {
 
 		entry.Info = Counted(summary.Tables.Count, "table");
 		entry.Tip = $"{entry.File}\n{Counted(summary.Tables.Count, "table")}, {Counted(summary.TotalRows, "row")}, {Size(summary.Bytes)}";
+
+		// A project says what is open in it, rather than how many tables it has.
+		if (IsProjectFile(entry.File) && ProjectFile.Read(entry.File) is { } project) {
+			var open = project.Tasks.Count(task => task.Status != "done");
+			entry.Info = $"{open} open · {Counted(project.Users.Count, "user")}";
+			entry.Tip = $"{entry.File}\n{Counted(project.Tasks.Count, "task")} ({open} open), {Counted(project.Users.Count, "user")}, {Counted(project.Workers.Count, "worker")}";
+		}
 
 		foreach (var child in DbChildren(entry, summary)) {
 			node.Children.Add(child);
@@ -281,6 +299,7 @@ public sealed partial class FoldersPanel {
 				AlexanderStateDb.AlexanderKind => "Kind: the application's state (rebuilt from it; edits here are not kept)",
 				AlexanderStateDb.PanelKind => "Kind: one panel's state (rebuilt from it; edits here are not kept)",
 				AlexanderStateDb.WorkerKind => "Kind: one worker's versions, steps and returns (rebuilt from its .wrk file; edits here are not kept)",
+				ProjectFile.Kind => "Kind: a project - tasks, users and workers (open it in the Projects panel; these tables are the same data)",
 				_ => $"Kind: {kind}"
 			});
 		}
@@ -335,12 +354,21 @@ public sealed partial class FoldersPanel {
 	// A click on a row of a database: shown in the Database panel (a database, a table, a column), and opened or
 	// folded like a folder.
 	private void OnDbInvoked(TreeViewNode node, DbEntry entry) {
+		if (entry.IsWorker) {
+			OnWorkerInvoked(node, entry);
+			return;
+		}
+
 		lastPicked = node;
 		tree.SelectedNode = node;
 		pathBox.Text = entry.File;
 		status.Text = "";
 
-		if (entry.Part is DbPart.Database or DbPart.Table or DbPart.Column) {
+		// A project opens in the Projects panel; its tables and columns (under it) are shown as data in the Database panel, like any database.
+		if (entry.IsDatabase && IsProjectFile(entry.File)) {
+			ShowInProjectsPanel(entry);
+		}
+		else if (entry.Part is DbPart.Database or DbPart.Table or DbPart.Column) {
 			ShowInDatabasePanel(entry);
 		}
 
@@ -365,6 +393,12 @@ public sealed partial class FoldersPanel {
 		Host.ShowPanel(DatabasePanelId);
 	}
 
+	private void ShowInProjectsPanel(DbEntry entry) {
+		trace?.Log($"Show in the Projects panel '{entry.File}'");
+		Host.Shared.Post(PanelKeys.OpenProject, new ProjectRequest(entry.File, DateTime.UtcNow));
+		Host.ShowPanel(ProjectsPanelId);
+	}
+
 	// The database file of the selected row (for the Add-filter button).
 	private string? SelectedDbFile => !selecting && tree.SelectedNode?.Content is DbEntry { IsDatabase: true } entry ? entry.File : null;
 
@@ -383,6 +417,11 @@ public sealed partial class FoldersPanel {
 	// --- context menu ---------------------------------------------------------------------------
 
 	private void ShowDbMenu(TreeViewItem item, RightTappedRoutedEventArgs e, TreeViewNode node, DbEntry entry) {
+		if (entry.IsWorker) {
+			ShowWorkerMenu(item, e, node, entry);
+			return;
+		}
+
 		if (!selecting) {
 			tree.SelectedNode = node;
 			pathBox.Text = entry.File;
@@ -394,6 +433,10 @@ public sealed partial class FoldersPanel {
 			var menuItem = new MenuFlyoutItem { Text = text };
 			menuItem.Click += (_, _) => action();
 			menu.Items.Add(menuItem);
+		}
+
+		if (entry.IsDatabase && IsProjectFile(entry.File)) {
+			Add("Show in the Projects panel", () => ShowInProjectsPanel(entry));
 		}
 
 		if (entry.Part is DbPart.Database or DbPart.Table or DbPart.Column) {

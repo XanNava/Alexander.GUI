@@ -1,0 +1,32 @@
+<Project Sdk="Uno.Sdk/6.7.30">
+
+  <!--
+    The tab bar: how a group's strip of tabs, its group bar, the list of every tab and the showing
+    panel's buttons look and lay themselves out. Hot-loaded like the panels (Alexander.Gui.Panels):
+
+      * saving a .cs rebuilds this project and swaps in the new bar (a collectible load context);
+        a failed build keeps the last good one running - its errors are the tooltip of View > Panels >
+        "Rebuild tab bar" and are under hotChrome in the GUI's state snapshot;
+      * what it is given and what it may ask is Alexander.Gui.Abstractions (Chrome.TabBar.cs) - the
+        dock tree, the places a dragged tab can land and what a menu entry does stay in the GUI
+        (following the pointer of a drag is TabDrag.cs: the bar's, so hot).
+
+    Not woven like the panels are: it hooks its events directly.
+  -->
+  <PropertyGroup>
+    <TargetFrameworks>net10.0-desktop</TargetFrameworks>
+    <OutputType>Library</OutputType>
+    <UnoSingleProject>true</UnoSingleProject>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- The code's namespace is Alexander.Gui.Chrome; this one only names Uno's generated types,
+         which mustn't clash with the other projects'. -->
+    <RootNamespace>Alexander.Gui.TabBarProject</RootNamespace>
+    <UnoFeatures></UnoFeatures>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Alexander.Gui.Abstractions\Alexander.Gui.Abstractions.csproj" />
+  </ItemGroup>
+
+</Project>

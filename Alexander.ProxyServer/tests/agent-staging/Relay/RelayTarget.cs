@@ -42,6 +42,9 @@ internal sealed class RelayTarget(RelayTargetConfig config) {
 	public string Name => Config.Name;
 	public string Url => Config.Url;
 
+	// What people and phones use: the public https address of a relay run on this PC, else the one this PC uses.
+	public string PublicUrl => Config.PublicUrl.Length > 0 ? Config.PublicUrl : Config.Url;
+
 	public string AgentKey = "";
 	public string AdminKey = "";
 

@@ -1,0 +1,183 @@
+<?xml version="1.0" encoding="utf-8"?>
+<docs>
+
+	<member name="CommandKind">
+		<summary>Where a panel command does its work.</summary>
+		<remarks>
+			<c>Run</c> commands are done by the command package itself (read a repository, change a table, run a query) and work with no window open.
+			<c>Gui</c> commands only change what the panel's window shows (move the viewport, select a tab, scroll). The command package logs them and forwards
+			them to the panel's GUI package through <see cref="IGuiChannel"/>; with no window to receive them they end as <see cref="ActionOutcome.NotDelivered"/>.
+		</remarks>
+	</member>
+
+	<member name="CommandOrigin">
+		<summary>Who asked for the command, recorded in the log so a line says whether it came from the panel's own window, a terminal, the standalone exe or a script.</summary>
+	</member>
+
+	<member name="ActionOutcome">
+		<summary>How a command ended.</summary>
+		<remarks>
+			<c>Ok</c> (exit code 0); <c>Failed</c> (1: it ran and went wrong); <c>Rejected</c> (2: the input was wrong, nothing ran: unknown command, unknown flag, missing value);
+			<c>NotDelivered</c> (3: a <c>Gui</c> command with no window to receive it).
+		</remarks>
+	</member>
+
+	<member name="PanelCommandHandler">
+		<summary>The code behind one <c>Run</c> command. Throw <see cref="Alexander.Services.Contracts.CommandValidationException"/> for bad input (the command is logged as rejected); any other exception is logged as failed and its message becomes the result.</summary>
+	</member>
+
+	<member name="PanelCommand">
+		<summary>One registered command: its <see cref="Alexander.Services.Contracts.CommandDefinition"/> (the same record <c>/help</c> and flag validation use), its <see cref="CommandKind"/> and, for <c>Run</c>, its handler.</summary>
+	</member>
+
+	<member name="PanelCommandResult">
+		<summary>What a command returns: how it ended and the text to show (output on success, the reason otherwise). Commands that return data offer a <c>--json</c> flag and put the JSON in <c>Text</c>.</summary>
+	</member>
+
+	<member name="PanelCommandContext">
+		<summary>What a handler is given: the parsed command, who asked, and the channel to the panel's window. Flag names include their dashes (<c>--path</c>), as in <see cref="Alexander.Services.Contracts.ParsedCommand"/>.</summary>
+	</member>
+
+	<member name="PanelCommandBuilder">
+		<summary>Collects a panel's commands inside <see cref="PanelCommandApp"/>.<c>Define</c>. <c>Run</c> adds a command the package does; <c>Gui</c> adds one only the window cares about. Two commands with one name throw.</summary>
+	</member>
+
+	<member name="PanelFlag">
+		<summary>Shorthand for declaring flags: <c>Value</c> takes a value, <c>Switch</c> is boolean and may be written bare.</summary>
+	</member>
+
+	<member name="GuiCommand">
+		<summary>A command for the panel's window. <c>Arguments</c> are the flags without their dashes.</summary>
+	</member>
+
+	<member name="GuiDelivery">
+		<summary>Whether the panel's window received a <see cref="GuiCommand"/>, its reply when it gave one, and the reason when it did not.</summary>
+	</member>
+
+	<member name="IGuiChannel">
+		<summary>How the command package reaches the panel's GUI package. In the GUI the host connects it to the panel's window in the same process; in the standalone exe nothing is connected until the exe talks to a running GUI.</summary>
+	</member>
+
+	<member name="NoGuiChannel">
+		<summary>The channel when no window is attached: every command is reported as not delivered.</summary>
+	</member>
+
+	<member name="DelegateGuiChannel">
+		<summary>A channel that hands each command to a delegate, which is how a host (or a test) attaches one.</summary>
+	</member>
+
+	<member name="ArgumentLine">
+		<summary>Turns an argument array into a <see cref="Alexander.Services.Contracts.ParsedCommand"/> the same way the text parser does, and writes a command back as one safe log line.</summary>
+		<remarks>
+			Values of flags named like a secret (api-key, password, passphrase, token, secret; not the <c>-env</c> names of variables) are logged as <c>(hidden)</c>,
+			long values are clipped to <see cref="MaxLoggedValue"/> characters and line breaks are made visible, so one action is always one log line.
+		</remarks>
+	</member>
+
+	<member name="PanelActionRecord">
+		<summary>One line of a panel's action log: when, which panel and command, the command line as run (secrets hidden), whether it was a <c>Run</c> or <c>Gui</c> command, who asked, how it ended, the first line of the result, how long it took, the package version that ran it and the process.</summary>
+	</member>
+
+	<member name="IPanelActionLog">
+		<summary>Where finished actions are written. A log must never make a command fail, so it swallows its own errors.</summary>
+	</member>
+
+	<member name="NullActionLog">
+		<summary>Keeps nothing.</summary>
+	</member>
+
+	<member name="MemoryActionLog">
+		<summary>Keeps the records in memory and raises <c>Written</c> for each; the panel's output pane and the tests use it.</summary>
+	</member>
+
+	<member name="CompositeActionLog">
+		<summary>Writes each record to several logs; one that throws does not stop the others.</summary>
+	</member>
+
+	<member name="FilePanelActionLog">
+		<summary>The lasting log: one JSON object per line in <c>&lt;folder&gt;\&lt;panel&gt;.jsonl</c> (default <c>%AppData%\Alexander\panels\logs</c>, or the folder named by <c>ALEXANDER_PANEL_LOGS</c>).</summary>
+		<remarks>
+			Every process that runs a panel's commands (the GUI, a terminal, the standalone exe) appends to the same file, one whole line per write under a named mutex, so the file is the single record of
+			what was done in a panel. When a file passes the size limit it becomes <c>&lt;panel&gt;.1.jsonl</c> (the one before is replaced). A failed write sets <c>LastError</c> and never throws.
+		</remarks>
+	</member>
+
+	<member name="ActionLines">
+		<summary>The one-line text of a record for the panel's output pane and a terminal.</summary>
+	</member>
+
+	<member name="PanelCommandApp">
+		<summary>The base of every panel's command package: a set of named commands with flags, a log of everything run, and a channel to the panel's window.</summary>
+		<remarks>
+			It implements <see cref="Alexander.Services.Contracts.IServiceCommandLayer"/>, so a package can also be registered in Core and typed in a command window as <c>/&lt;name&gt; &lt;command&gt;</c>.
+			Every way in (a line of text, an argument array, a parsed command, the service layer's <c>ExecuteAsync</c>) ends in one place that validates the flags the way the shell's dispatcher does,
+			runs the handler (or forwards a <c>Gui</c> command), turns every exception into a result, writes a <see cref="PanelActionRecord"/> and raises <c>Logged</c>. Nothing run through it goes unrecorded.
+			A package derives from it, names itself and registers its commands in <c>Define</c>; <c>Use</c> attaches the log and the window channel.
+		</remarks>
+	</member>
+
+	<member name="PanelCommandProgram">
+		<summary>The <c>Main</c> of a command package's exe: <c>&lt;exe&gt; &lt;command&gt; [--flag value]</c>, <c>help [command]</c> and <c>--version</c>. Output goes to stdout, failures to stderr, and the exit code is the outcome (0 ok, 1 failed, 2 rejected, 3 not delivered).</summary>
+	</member>
+
+	<member name="PackageFingerprint">
+		<summary>A short hash of a package's source files (cs, xaml, csproj, props, xml, json, resx; not bin, obj, .vs, .git), plus any shared folders it is built from, so a package's version is what it is made of: touching a file without changing it is not a new version, and changing a shared file is a new version of every package that uses it.</summary>
+	</member>
+
+	<member name="PackageSource">
+		<summary>A package to track: its id, its folder and the shared folders its build also uses.</summary>
+	</member>
+
+	<member name="PackageState">
+		<summary><c>NotLoaded</c>: nothing of it is running. <c>Current</c>: what runs is what the sources say. <c>Outdated</c>: the sources have moved on, so a new build is due.</summary>
+	</member>
+
+	<member name="PackageVersionStatus">
+		<summary>What runs (<c>Loaded</c>), what the sources say now (<c>Disk</c>), the state, and how many times this package has been loaded (<c>Generation</c>).</summary>
+	</member>
+
+	<member name="PackageVersions">
+		<summary>Remembers which fingerprint each package was loaded from and says which have a newer one, so a host reloads only those.</summary>
+		<remarks>Record the fingerprint taken <i>before</i> a build starts when calling <c>Loaded</c>: a file saved while the build runs then shows the package as outdated again instead of being lost.</remarks>
+	</member>
+
+	<member name="PackageLayout">
+		<summary>One panel package on disk: <c>Panels\&lt;Name&gt;\Commands</c> (the exe, a <c>PanelCommandApp</c>) and <c>Panels\&lt;Name&gt;\Gui</c> (the panel shown in Alexander), each its own project with its own build output, plus the panel ids its Gui part declares.</summary>
+	</member>
+
+	<member name="PackagePart">
+		<summary>Which half of a package: <c>Commands</c> (what the panel does) or <c>Gui</c> (what it shows). They build, load and reload separately.</summary>
+	</member>
+
+	<member name="PackageDiscovery">
+		<summary>Finds the packages under the panels folder: every folder with a <c>Commands</c> or <c>Gui</c> project, except <c>Tests</c>. The panel ids come from the <c>[Panel("id", ...)]</c> attributes in the Gui sources, so they are known before anything has been built.</summary>
+	</member>
+
+	<member name="PackageStamp">
+		<summary>Written beside a package's build output after a successful build: the fingerprint (and what it was built against) the output is made from. A host that finds the stamp matching the sources loads the output as it is, with no build.</summary>
+	</member>
+
+	<member name="BuildOutcome">
+		<summary>Whether a build succeeded, and the compiler errors when it did not (paths shortened to the project folder).</summary>
+	</member>
+
+	<member name="DotnetBuilder">
+		<summary>Builds one project with <c>dotnet build</c> and reports the errors. By default it leaves the project's references alone, so only that package is built and what the host has already loaded is never rebuilt under it.</summary>
+	</member>
+
+	<member name="PackageLoadContext">
+		<summary>A collectible load context for one generation of a package. The framework, Contracts, the panel interface, Uno and the runtime come from the host's own context, so their types are the same on both sides; everything else of the package loads from bytes, so a build can overwrite the files while they are in use. An optional transform rewrites the entry assembly as it loads (the GUI uses it to route input hooks through each panel's pipe).</summary>
+	</member>
+
+	<member name="LoadedCommands">
+		<summary>A package's loaded command app and the context it lives in, to unload once a newer one has taken over.</summary>
+	</member>
+
+	<member name="CommandAppLoader">
+		<summary>Loads a command package's assembly into its own context and creates its <c>PanelCommandApp</c>: the first concrete class deriving from it with a public constructor that takes nothing.</summary>
+	</member>
+
+	<member name="PanelLogTail">
+		<summary>Watches the action-log folder and raises each record appended after it started, so a host's output pane shows commands run by other processes (a terminal, a script, the panel's exe). Records of this process are skipped by default: it already shows those as they happen.</summary>
+	</member>
+</docs>

@@ -16,6 +16,9 @@ internal static class PanelKeys {
 	// database in Folders posts.
 	public const string OpenDatabase = "database.open";
 
+	// ProjectRequest: a project file (.apj) to show in the Projects panel - what picking one in Folders posts.
+	public const string OpenProject = "project.open";
+
 	// string[] of paths: files something just made (the screen recorder's video, playlist and input log). Every
 	// unlocked Files panel shows their folder, picks them and tints their rows. Any code may post it for any
 	// file it creates; the GUI host posts it too (MainWindow.CreatedKey - the same text). Post CreatedAt first
@@ -31,6 +34,18 @@ internal sealed record DatabaseRequest(string File, string? Table, DateTime When
 
 	public static DatabaseRequest? Read(IPanelHost host, bool freshOnly = false) {
 		return host.Shared.Read<DatabaseRequest>(PanelKeys.OpenDatabase) is { File.Length: > 0 } request && (!freshOnly || request.IsFresh)
+			? request
+			: null;
+	}
+}
+
+// A request to show a project file in the Projects panel (posted under PanelKeys.OpenProject). Every post is a new one, and the panel opened by it
+// picks it up when it starts, if recent - the same as DatabaseRequest.
+internal sealed record ProjectRequest(string File, DateTime When) {
+	public bool IsFresh => DateTime.UtcNow - When < TimeSpan.FromSeconds(5);
+
+	public static ProjectRequest? Read(IPanelHost host, bool freshOnly = false) {
+		return host.Shared.Read<ProjectRequest>(PanelKeys.OpenProject) is { File.Length: > 0 } request && (!freshOnly || request.IsFresh)
 			? request
 			: null;
 	}
