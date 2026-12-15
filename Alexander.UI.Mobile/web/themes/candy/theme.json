@@ -1,0 +1,8 @@
+{
+	"id": "candy",
+	"name": "Candy",
+	"description": "A bag of candy: every worker shared with you is a candy.",
+	"css": "theme.css",
+	"js": "theme.js",
+	"icon": "icon.html"
+}

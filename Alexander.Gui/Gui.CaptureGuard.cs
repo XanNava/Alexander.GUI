@@ -35,6 +35,10 @@ internal static class CaptureGuard {
 
 	public static bool Supported => OperatingSystem.IsWindows() || OperatingSystem.IsMacOS();
 
+	// Alexander's windows are being kept out of captures right now (the recorder won't start while they are:
+	// it would film a hole - and lifting this protection is the user's setting, not the recorder's).
+	public static bool Blocking => block && Supported;
+
 	// What it last did, for the state snapshot / a look when it seems off.
 	public static string Status { get; private set; } = "not started";
 

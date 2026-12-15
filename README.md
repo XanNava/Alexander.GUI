@@ -45,3 +45,22 @@ Settings and state (`settings.json`, `state.json`, `gui.log`) live in
 `Alexander/Gui` under the per-user application-data folder:
 `%AppData%` on Windows, `~/.config` on Linux,
 `~/Library/Application Support` on macOS.
+
+## Project docs
+
+Each project has a `README.md` beside its code.
+
+| Project | README |
+|---|---|
+| The host (window, docking, command windows, loading of everything hot) | [Alexander.Gui](Alexander.Gui/README.md) |
+| The contract between the GUI and what it loads | [Alexander.Gui.Abstractions](Alexander.Gui.Abstractions/README.md) |
+| The hot panels | [Alexander.Gui.Panels](Alexander.Gui.Panels/README.md) |
+| The hot tab bar | [Alexander.Gui.Chrome](Alexander.Gui.Chrome/README.md) |
+| The command framework panel packages are built on | [Alexander.Panels.Commands](Alexander.Panels.Commands/README.md) |
+| Panel packages (Git is the first) and their checks | [Panels](Panels/README.md), [Panels/Git](Panels/Git/README.md), [Panels/Tests](Panels/Tests/README.md) |
+| The cloud relay | [Alexander.ProxyServer](Alexander.ProxyServer/README.md) |
+| The phone app | [Alexander.UI.Mobile](Alexander.UI.Mobile/README.md) |
+| The page reader (a Chrome extension) | [Alexander.UI.Browser](Alexander.UI.Browser/README.md) |
+| PowerShell helpers | [Tools](Tools/README.md) |
+
+The Shell, Core and the services are in the `Alexander` repository.

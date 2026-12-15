@@ -12,6 +12,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Markup;
 
 using G = Alexander.Graphics;
+using PC = Alexander.Panels.Commands;
 
 namespace Alexander.Gui;
 
@@ -33,12 +34,23 @@ internal sealed record HotPanelInfo(string Id, string Title, string XamlPath, Ty
 //
 // Watcher events and builds run off the UI thread; everything raised
 // here arrives on it.
-internal sealed class PanelCatalog : IDisposable {
-	private readonly string? project;
-	private readonly string? folder;
+internal sealed partial class PanelCatalog : IDisposable {
 	private readonly SemaphoreSlim buildGate = new(1, 1);
 	private readonly ConcurrentDictionary<string, int> xamlVersions = new(StringComparer.OrdinalIgnoreCase);
+
+	private IReadOnlyList<HotPanelInfo> legacyPanels = [];
+
+	public IReadOnlyList<HotPanelInfo> Panels { get; private set; } = [];
+
+	// What panels post for each other (ISharedValues); outlives reloads.
+	public SharedValues Shared { get; } = new();
+
+	private readonly string? project;
+	private readonly string? folder;
+
 	private readonly string? interfaceFolder;
+	private readonly PackageCatalog packages;
+
 	private FileSystemWatcher? watcher;
 	private FileSystemWatcher? interfaceWatcher;
 	private FileSystemWatcher? guiWatcher;
@@ -56,17 +68,78 @@ internal sealed class PanelCatalog : IDisposable {
 			var abstractions = Path.GetFullPath(Path.Combine(folder!, "..", "Alexander.Gui.Abstractions"));
 			interfaceFolder = Directory.Exists(abstractions) ? abstractions : null;
 		}
+
+		// Panel packages (Panels\<Name>\Commands and \Gui) sit beside the panels project too.
+		packages = new PackageCatalog(
+			folder is null ? null : Path.GetFullPath(Path.Combine(folder, "..", "Panels")),
+			interfaceFolder,
+			folder is null ? null : Path.GetFullPath(Path.Combine(folder, "..", "Alexander.Panels.Commands")),
+			buildGate,
+			() => InterfaceChangedSinceStart() is not null);
+
+		packages.PanelsChanged += OnPackagePanelsChanged;
+		packages.StatusChanged += () => StatusChanged?.Invoke();
+		packages.XamlChanged += path => XamlChanged?.Invoke(path);
+		packages.ActionLogged += record => ActionLogged?.Invoke(record);
+	}
+
+	// Packages loaded or reloaded: the panel ids they offered before or offer now (UI thread).
+	public event Action<IReadOnlyCollection<string>>? PackagesChanged;
+
+	// A command of a panel package ran (UI thread), from the GUI, a terminal or an exe.
+	public event Action<PC.PanelActionRecord>? ActionLogged;
+
+	public bool IsPackagePanel(string id) {
+		return packages.Owns(id);
+	}
+
+	public bool BuildingFor(string id) {
+		return packages.Owns(id) ? packages.BuildingFor(id) : IsBuilding;
+	}
+
+	public string? ErrorFor(string id) {
+		return packages.Owns(id) ? packages.ErrorFor(id) : Error;
+	}
+
+	public bool OwnsAction(string id, PC.PanelActionRecord record) {
+		return packages.OwnsAction(id, record);
+	}
+
+	public IPanelCommands? CommandsFor(string id) {
+		return packages.CommandsFor(id);
+	}
+
+	public void Register(HotPanel panel) {
+		packages.Register(panel);
+	}
+
+	public void Unregister(HotPanel panel) {
+		packages.Unregister(panel);
+	}
+
+	// Which package parts are current, outdated or not loaded, for the state snapshot.
+	public IReadOnlyList<PackageReport> PackageReports() {
+		return packages.Report();
+	}
+
+	public string? PackageWeaveSummary(string id) {
+		return packages.WeaveSummaryFor(id);
+	}
+
+	private void OnPackagePanelsChanged(IReadOnlyCollection<string> ids) {
+		RefreshPanels();
+		PackagesChanged?.Invoke(ids);
+	}
+
+	// A package's panel wins over a panel of the same id in the panels project.
+	private void RefreshPanels() {
+		Panels = packages.Panels.Concat(legacyPanels.Where(panel => !packages.Owns(panel.Id))).ToList();
 	}
 
 	// The shared panel interface was saved after this GUI loaded it, so no
 	// hot build can match it until the GUI is rebuilt and restarted (UI
 	// thread). Raised on every attempt to rebuild while that's so.
 	public event Action<InterfaceChange>? InterfaceChanged;
-
-	public IReadOnlyList<HotPanelInfo> Panels { get; private set; } = [];
-
-	// What panels post for each other (ISharedValues); outlives reloads.
-	public SharedValues Shared { get; } = new();
 
 	// A path in the panels project, as [Panel].Xaml and LoadVisual give it.
 	public string Resolve(string relative) {
@@ -75,6 +148,11 @@ internal sealed class PanelCatalog : IDisposable {
 		}
 
 		return Path.GetFullPath(Path.Combine(folder, relative));
+	}
+
+	// The same for a panel's own visuals: a package's panel reads them from its Gui folder.
+	public string Resolve(string panelId, string relative) {
+		return packages.ResolveVisual(panelId, relative) ?? Resolve(relative);
 	}
 
 	public bool IsBuilding { get; private set; }
@@ -170,6 +248,14 @@ internal sealed class PanelCatalog : IDisposable {
 		if (!File.Exists(output) || SourcesNewerThan(output) || InterfaceChangedSinceStart() is not null) {
 			RebuildAsync().Forget("Building panels");
 		}
+
+		packages.Start();
+	}
+
+	// View > Panels > Rebuild panels: the panels project, and every panel package.
+	public async Task RebuildAllAsync() {
+		await RebuildAsync();
+		await packages.RefreshAllAsync(force: true);
 	}
 
 	// Safe from any thread; builds queue up one at a time.
@@ -275,6 +361,7 @@ internal sealed class PanelCatalog : IDisposable {
 		watcher?.Dispose();
 		interfaceWatcher?.Dispose();
 		guiWatcher?.Dispose();
+		packages.Dispose();
 	}
 
 	private void OnGuiFileEvent(object sender, FileSystemEventArgs e) {
@@ -463,7 +550,8 @@ internal sealed class PanelCatalog : IDisposable {
 
 			var previous = context;
 			context = next;
-			Panels = panels;
+			legacyPanels = panels;
+			RefreshPanels();
 			Error = null;
 
 			// Values only the old generation's types could use; the new
@@ -541,489 +629,6 @@ internal sealed class PanelsLoadContext(string folder) : AssemblyLoadContext($"P
 	}
 }
 
-// A dock panel showing one hot-loaded panel: its visuals, its logic
-// attached to them, and a status line for build and XAML errors. Any
-// reload - visuals or logic - rebuilds the whole thing; a broken .xaml
-// leaves the last good one on screen.
-//
-// While it loads (the panels building, or what its logic began through
-// IPanelHost.Loading) the panel is greyed out, takes no input and shows a
-// loading bar in the middle: Gate / PanelLoadingLayer, the same for every panel.
-internal sealed class HotPanel : UserControl, IPanel, IPanelTools, IPanelClosing, IGatedPanel {
-	private readonly IWorkbench workbench;
-	private readonly PanelCatalog catalog;
-	private readonly Grid root = new();
-	private readonly Border viewHost = new();
-	private readonly TextBlock status = new();
-	private readonly Grid statusRow = new();      // the status line, and Copy at its end (errors)
-	private readonly Button copyStatus = new();
-	private readonly PanelLoadingLayer? loadingLayer;   // the loading bar (null inside a command window: its own draws it)
-	private PanelGateLoad? buildLoad;                   // open while the panels build
-	private readonly SettingsSurface settingsSurface;
-	private readonly PanelOutputPane? outputPane;       // its output log (null inside a command window: that window's)
-	private string? lastLoggedProblem;
-	private bool refreshing;
-	private PanelLogic? logic;
-	private PanelHost? host;
-	private string? problem;
-	private string? report;
-	private bool reportIsError;
-	private string? lastTitle;
-	private readonly IPanel? owner;
-
-	// owner: shown inside that panel (a command window) rather than docked
-	// on its own - focus and the title are the owner's. session: what the
-	// logic gets as IPanelHost.CommandSession.
-	public HotPanel(IWorkbench workbench, PanelCatalog catalog, string id, PanelState? restore,
-		IPanel? owner = null, ICommandSession? session = null, string? documentPath = null) {
-
-		this.workbench = workbench;
-		DocumentPath = documentPath ?? restore?.DocumentPath;
-		this.catalog = catalog;
-		this.owner = owner;
-		Session = session;
-		Id = id;
-		ContentId = restore?.ContentId ?? $"{PanelKinds.Hot}:{id}:{Guid.NewGuid():N}";
-
-		status.TextWrapping = TextWrapping.Wrap;
-		status.Margin = new Thickness(6, 2, 6, 4);
-		status.IsTextSelectionEnabled = true;
-		status.VerticalAlignment = VerticalAlignment.Center;
-
-		// Copy, at the end of an error: the whole message, to paste elsewhere.
-		copyStatus.Content = "Copy";
-		copyStatus.FontSize = 11;
-		copyStatus.Height = 22;
-		copyStatus.MinHeight = 0;
-		copyStatus.Padding = new Thickness(8, 0, 8, 1);
-		copyStatus.Margin = new Thickness(0, 2, 6, 4);
-		copyStatus.VerticalAlignment = VerticalAlignment.Center;
-		copyStatus.Visibility = Visibility.Collapsed;
-		ToolTipService.SetToolTip(copyStatus, "Copy this message");
-		copyStatus.Click += async (_, _) => {
-			var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
-			package.SetText(status.Text);
-			Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
-			copyStatus.Content = "Copied ✓";
-			await Task.Delay(1500);
-			copyStatus.Content = "Copy";
-		};
-
-		statusRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-		statusRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-		Grid.SetColumn(copyStatus, 1);
-		statusRow.Children.Add(status);
-		statusRow.Children.Add(copyStatus);
-
-		// Its output log: a pane under the visuals, shown and hidden by the output button in the tab bar.
-		// (A panel shown inside a command window writes to that window's.)
-		if (owner is null) {
-			outputPane = new PanelOutputPane(workbench, "output:" + id);
-			outputPane.OpenChanged += RaiseToolsChanged;
-		}
-
-		root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-
-		if (outputPane is not null) {
-			root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-			Grid.SetRow(outputPane.Element, 1);
-		}
-
-		root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-		Grid.SetRow(statusRow, outputPane is null ? 1 : 2);
-		root.Children.Add(viewHost);
-
-		if (outputPane is not null) {
-			root.Children.Add(outputPane.Element);
-		}
-
-		root.Children.Add(statusRow);
-
-		// Its settings (the gear in the tab bar), drawn over its visuals while open.
-		settingsSurface = new SettingsSurface(workbench);
-		root.Children.Add(settingsSurface);
-
-		// The loading bar goes over the whole panel, from its own gate - or its owner's when it's
-		// shown inside another panel (a command window), which draws the one bar for both.
-		if (owner is IGatedPanel gated) {
-			Gate = gated.Gate;
-			Content = root;
-		} else {
-			Gate = new PanelGate();
-
-			// The contents sit in a control of their own: disabling it while the panel loads takes
-			// away keyboard input and focus (the layer over it takes the pointer).
-			var contents = new UserControl {
-				Content = root,
-				IsTabStop = false,
-				HorizontalContentAlignment = HorizontalAlignment.Stretch,
-				VerticalContentAlignment = VerticalAlignment.Stretch
-			};
-
-			loadingLayer = new PanelLoadingLayer(Gate, contents);
-			var outer = new Grid();
-			outer.Children.Add(contents);
-			outer.Children.Add(loadingLayer);
-			Content = outer;
-		}
-
-		catalog.Reloaded += Load;
-		catalog.StatusChanged += OnCatalogStatus;
-		catalog.XamlChanged += OnXamlChanged;
-		GotFocus += (_, _) => workbench.PanelFocused(owner ?? this);
-
-		ApplySettings(workbench.Settings, workbench.Theme);
-		Load();
-	}
-
-	public ICommandSession? Session { get; }
-
-	// What's loading in it and whether it takes input (PanelGate): the panels building, and
-	// whatever its logic began through IPanelHost.Loading / holds with IPanelHost.Input.Block.
-	public PanelGate Gate { get; }
-
-	public string Id { get; }
-
-	public string ContentId { get; }
-
-	// A document panel's file: its tab says it (the logic reads it from
-	// IPanelHost.DocumentPath).
-	public string? DocumentPath { get; }
-
-	public string Title => DocumentPath is { Length: > 0 } document ? Path.GetFileName(document) : catalog.Find(Id)?.Title ?? Id;
-
-	// The icon in its tab, asked of the panel: its logic's TabIcon (it can change - RaiseTabChanged),
-	// else the [Panel] attribute's Icon / Group; null for none. A logic that throws has none of its own.
-	public PanelTabIcon? TabIcon {
-		get {
-			PanelTabIcon? own = null;
-
-			try {
-				own = logic?.TabIcon;
-			}
-			catch (Exception exception) when (exception is not OutOfMemoryException) {
-				// Falls back to the attribute's.
-			}
-
-			if (own is not null) {
-				return own.IsNone ? null : own;
-			}
-
-			return catalog.Find(Id) is { Icon: > 0 } info ? PanelTabIcon.Mdl2(info.Icon, info.Group) : null;
-		}
-	}
-
-	// A logic's TabIcon changed: the tab (the owner's, inside a command window) draws it again.
-	private void OnLogicTabChanged() {
-		workbench.PanelIconChanged(owner ?? this);
-	}
-
-	// The tab's ✕ asks the logic first (unsaved changes): see DockManager.RequestClose.
-	public Task<bool> CanCloseAsync() {
-		return logic is { } current ? current.CanCloseAsync() : Task.FromResult(true);
-	}
-
-	public FrameworkElement Element => this;
-
-	public bool IsTool => catalog.Find(Id)?.IsTool ?? true;
-
-	// Saved as: which hot panel (its [Panel] id).
-	public string SavedKind => PanelKinds.Hot;
-
-	public void SaveTo(PanelState state) {
-		state.ViewId = Id;
-		state.DocumentPath = DocumentPath;
-	}
-
-	public void ApplySettings(GuiSettings settings, GuiTheme theme) {
-		RequestedTheme = theme.ElementTheme;
-		root.Background = theme.Background;
-		FontSize = theme.Style.FontSize;
-		status.FontSize = theme.Style.SmallFontSize;
-		StyleValues.ApplyToResources(Resources, theme.Style);
-		loadingLayer?.ApplyTheme(theme);
-		settingsSurface.ApplyTheme();
-		outputPane?.ApplyTheme();
-		ShowStatus();
-		host?.RaiseThemeChanged();
-	}
-
-	// --- the tab bar's refresh and gear (PanelLogic's SettingsPage / RefreshAsync) ---
-
-	// Every hot panel has both: ⟳ runs its logic's refresh, or reloads the
-	// panel when it has none; the gear its page plus what every panel has.
-	public bool CanRefresh => logic is not null;
-
-	public bool IsRefreshing => refreshing;
-
-	public bool HasSettings => logic is not null;
-
-	public bool SettingsOpen => settingsSurface.IsOpen;
-
-	public string SettingsScope => logic is { } current ? PanelTools.Scope(current) : "panel:" + Id;
-
-	// The output button: every hot panel has an output log (a panel inside a command window shows the window's).
-	public bool HasOutput => outputPane is not null;
-
-	public bool OutputOpen => outputPane?.IsOpen == true;
-
-	public void ToggleOutput() {
-		outputPane?.Toggle();
-	}
-
-	// Where its logic's IPanelHost.Output goes: its own pane, or the command window's it's shown in.
-	public PanelOutputPane? OutputPane => outputPane ?? (owner as IOutputPanel)?.OutputPane;
-
-	public async void Refresh() {
-		if (refreshing || logic is not { } current) {
-			return;
-		}
-
-		// No refresh of its own: the panel loaded again (its visuals and a new logic).
-		if (!current.CanRefresh) {
-			Load();
-			return;
-		}
-
-		refreshing = true;
-		RaiseToolsChanged();
-
-		try {
-			await current.RefreshAsync(CancellationToken.None);
-		}
-		catch (Exception exception) when (exception is not OutOfMemoryException) {
-			Report($"Refresh failed: {exception.Message}", isError: true);
-		}
-		finally {
-			refreshing = false;
-			RaiseToolsChanged();
-		}
-	}
-
-	public void ToggleSettings() {
-		if (settingsSurface.IsOpen) {
-			settingsSurface.Close();
-		} else if (logic is { } current) {
-			var scope = PanelTools.Scope(current);
-			var page = PanelTools.WithCommon(Page() is { } own ? PanelTools.Convert(own) : PanelTools.DefaultPage(Title));
-
-			settingsSurface.Open(page,
-				key => key == PanelTools.AutoRefreshKey ? PanelTools.Common(scope, key) : current.SettingValue(key),
-				(key, value) => {
-					G.ViewSettingsStore.Set(scope, key, value);
-
-					if (key != PanelTools.AutoRefreshKey) {
-						current.UseSetting(key, value, notify: true);
-					}
-				});
-		}
-
-		RaiseToolsChanged();
-	}
-
-	// Its logic's settings page; a page that throws counts as none.
-	private PanelSettingsPage? Page() {
-		try {
-			return logic?.SettingsPage;
-		}
-		catch (Exception exception) when (exception is not OutOfMemoryException) {
-			return null;
-		}
-	}
-
-	// What's kept for each of its settings, given to a new logic before it's attached.
-	private static void LoadSettings(PanelLogic fresh) {
-		try {
-			if (fresh.SettingsPage is not { } page) {
-				return;
-			}
-
-			var scope = PanelTools.Scope(fresh);
-
-			foreach (var setting in PanelTools.All(page)) {
-				if (G.ViewSettingsStore.Get(scope, setting.Key) is { } kept && setting.Choices.Any(choice => choice.Value == kept)) {
-					fresh.UseSetting(setting.Key, kept, notify: false);
-				}
-			}
-		}
-		catch (Exception exception) when (exception is not OutOfMemoryException) {
-			// No settings, then: its defaults.
-		}
-	}
-
-	private void RaiseToolsChanged() {
-		PanelTools.RaiseChanged(owner ?? this);
-	}
-
-	public ValueTask DisposeAsync() {
-		catalog.Reloaded -= Load;
-		catalog.StatusChanged -= OnCatalogStatus;
-		catalog.XamlChanged -= OnXamlChanged;
-		Detach();
-		buildLoad?.Dispose();
-		buildLoad = null;
-		loadingLayer?.Detach();
-		return ValueTask.CompletedTask;
-	}
-
-	// From the logic, through IPanelHost.Report.
-	public void Report(string message, bool isError) {
-		report = message;
-		reportIsError = isError;
-		ShowStatus();
-
-		// An error is kept in the output log too: the status line shows only the latest.
-		if (isError) {
-			OutputPane?.Log.WriteLine("! " + message, timestamp: true);
-		}
-	}
-
-	// Building the panels is a load: the bar and the grey-out while it runs. How it went is
-	// the status line's (a failed build says why there, in red).
-	private void SyncBuildLoad() {
-		if (catalog.IsBuilding) {
-			buildLoad ??= Gate.Begin(logic is null ? "Building panels…" : "Rebuilding panels…");
-		} else if (buildLoad is not null) {
-			buildLoad.Dispose();
-			buildLoad = null;
-		}
-	}
-
-	private void OnCatalogStatus() {
-		SyncBuildLoad();
-
-		// The first build finishing brings in a panel that wasn't there.
-		if (logic is null && catalog.Find(Id) is not null) {
-			Load();
-			return;
-		}
-
-		ShowStatus();
-	}
-
-	// Its own visuals, or any it loaded with LoadVisual.
-	private void OnXamlChanged(string path) {
-		if (catalog.Find(Id) is { } info
-			&& (string.Equals(info.XamlPath, path, StringComparison.OrdinalIgnoreCase) || host?.UsesVisual(path) == true)) {
-
-			Load();
-		}
-	}
-
-	// Visuals from disk, then a fresh logic instance attached to them.
-	private void Load() {
-		// The build is over when the new logic arrives (the panels reloaded): enabled again
-		// before it attaches, so what it focuses takes the focus.
-		SyncBuildLoad();
-
-		if (owner is null && Title != lastTitle) {
-			lastTitle = Title;
-			workbench.PanelTitleChanged(this);
-		}
-
-		if (catalog.Find(Id) is not { } info) {
-			Detach();
-			viewHost.Child = null;
-			problem = catalog.IsBuilding || catalog.Error is not null ? null : $"No panel named '{Id}' in the panels project.";
-			ShowStatus();
-			return;
-		}
-
-		FrameworkElement view;
-
-		try {
-			view = XamlReader.Load(File.ReadAllText(info.XamlPath)) as FrameworkElement
-				?? throw new InvalidOperationException("The root element isn't a FrameworkElement.");
-		}
-		catch (Exception exception) when (exception is not OutOfMemoryException) {
-			// Keep what's on screen; say what's wrong with the file.
-			problem = $"{Path.GetFileName(info.XamlPath)}: {exception.Message}";
-			ShowStatus();
-			return;
-		}
-
-		Detach();
-		problem = null;
-		report = null;
-		viewHost.Child = view;
-		view.Loaded += (_, _) => StyleValues.CompactListsIn(view);
-
-		try {
-			var panelHost = new PanelHost(workbench, catalog, this);
-			host = panelHost;
-
-			// The logic's own hooks on its elements (button.Click += ..., woven into PanelInputHooks.Add as
-			// the panels loaded) go through its pipe: this is the one in reach while it's made and attached,
-			// and for what it starts.
-			using (PanelInputHooks.Enter(panelHost.InputHooks)) {
-				logic = (PanelLogic)Activator.CreateInstance(info.LogicType)!;
-				LoadSettings(logic);
-				logic.Attach(view, panelHost);
-			}
-
-			logic.TabChanged += OnLogicTabChanged;
-		}
-		catch (Exception exception) when (exception is not OutOfMemoryException) {
-			var cause = exception is TargetInvocationException { InnerException: { } inner } ? inner : exception;
-			problem = $"{info.LogicType.Name}: {cause.Message}";
-			Detach();
-		}
-
-		ShowStatus();
-
-		// A new logic: its settings closed, its buttons (it may have gained or lost them), its
-		// tab icon (it may give another).
-		settingsSurface.Close();
-		RaiseToolsChanged();
-		workbench.PanelIconChanged(owner ?? this);
-	}
-
-	private void Detach() {
-		if (logic is not null) {
-			logic.TabChanged -= OnLogicTabChanged;
-		}
-
-		host?.Dispose();
-		host = null;
-
-		try {
-			logic?.Dispose();
-		}
-		catch (Exception exception) when (exception is not OutOfMemoryException) {
-			Diagnostics.Report($"Closing panel '{Id}'", exception, quiet: true);
-		}
-
-		logic = null;
-	}
-
-	// Most urgent first: this panel's own problem, the build, the logic's report.
-	private void ShowStatus() {
-		var theme = workbench.Theme;
-
-		var (text, isError) =
-			problem is not null ? (problem, true)
-			: catalog.IsBuilding ? ("Building panel logic…", false)
-			: catalog.Error is not null ? (catalog.Error, true)
-			: report is not null ? (report, reportIsError)
-			: ("", false);
-
-		// A build or XAML problem is written to the output log once (each time it changes).
-		var found = problem ?? (catalog.IsBuilding ? null : catalog.Error);
-
-		if (found is not null && found != lastLoggedProblem) {
-			lastLoggedProblem = found;
-			OutputPane?.Log.WriteLine("! " + found, timestamp: true);
-		} else if (found is null) {
-			lastLoggedProblem = null;
-		}
-
-		status.Text = text;
-		status.Foreground = isError ? GuiTheme.Brush(theme.View.Danger) : theme.Muted;
-		status.Visibility = text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-		copyStatus.Visibility = isError && text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-	}
-}
-
 // What a panel's logic gets (IPanelHost). One per attached logic;
 // disposing it drops every handler the logic added, so a replaced
 // generation never hears another event.
@@ -1036,6 +641,7 @@ internal sealed class PanelHost : IPanelHost, IDisposable {
 	private readonly PanelInputPipe input;
 	private readonly PanelOutputApi? output;
 	private readonly HashSet<string> visuals = new(StringComparer.OrdinalIgnoreCase);
+	private IPanelCommands? commands;
 	private bool disposed;
 
 	public PanelHost(IWorkbench workbench, PanelCatalog catalog, HotPanel panel) {
@@ -1063,6 +669,9 @@ internal sealed class PanelHost : IPanelHost, IDisposable {
 	// The panel's output log (its pane's, which outlives this logic), with what this logic added to it.
 	public IPanelOutput Output => output is not null ? output : NoPanelOutput.Instance;
 
+	// The commands of this panel's package; null for a panel of the panels project.
+	public IPanelCommands? Commands => commands ??= catalog.CommandsFor(panel.Id);
+
 	// Where the logic's hooks on its own elements go (PanelInputHooks).
 	public IPanelInputHooks InputHooks => input;
 
@@ -1079,7 +688,7 @@ internal sealed class PanelHost : IPanelHost, IDisposable {
 	public string? DocumentPath => panel.DocumentPath;
 
 	public FrameworkElement LoadVisual(string path) {
-		var full = catalog.Resolve(path);
+		var full = catalog.Resolve(panel.Id, path);
 		visuals.Add(full);
 
 		try {
@@ -1339,121 +948,5 @@ internal static class PanelJson {
 
 	public static JsonElement Write<T>(T value) {
 		return JsonSerializer.SerializeToElement(value, Options());
-	}
-}
-
-// The values panels share (ISharedValues), one store for the whole GUI.
-// Safe from any thread; Changed is raised on the UI thread, after the post
-// (never inside it), so a handler can post in turn.
-internal sealed class SharedValues {
-	private readonly object gate = new();
-	private readonly Dictionary<string, object?> values = new(StringComparer.Ordinal);
-
-	public event Action<string>? Changed;
-
-	public IReadOnlyCollection<string> Keys {
-		get {
-			lock (gate) {
-				return values.Keys.ToList();
-			}
-		}
-	}
-
-	public void Post(string key, object? value) {
-		lock (gate) {
-			values[key] = value;
-		}
-
-		UiThread.Post(() => Changed?.Invoke(key));
-	}
-
-	public bool TryRead(string key, out object? value) {
-		lock (gate) {
-			return values.TryGetValue(key, out value);
-		}
-	}
-
-	// A panels rebuild: values whose type (or any type inside it, e.g. a
-	// List<OldType>) came from the old generation would keep it in memory
-	// and fail every cast in the new one.
-	public void DropCollectible() {
-		List<string> dropped;
-
-		lock (gate) {
-			dropped = values.Where(pair => pair.Value is { } value && FromCollectible(value.GetType())).Select(pair => pair.Key).ToList();
-
-			foreach (var key in dropped) {
-				values.Remove(key);
-			}
-		}
-
-		foreach (var key in dropped) {
-			UiThread.Post(() => Changed?.Invoke(key));
-		}
-	}
-
-	private static bool FromCollectible(Type type) {
-		if (AssemblyLoadContext.GetLoadContext(type.Assembly)?.IsCollectible == true) {
-			return true;
-		}
-
-		return (type.HasElementType && type.GetElementType() is { } element && FromCollectible(element))
-			|| (type.IsGenericType && type.GetGenericArguments().Any(FromCollectible));
-	}
-}
-
-// One panel logic's view of the shared values: its Posted handlers go
-// when the logic is replaced, and a failing handler is that panel's
-// problem (its status line), not the GUI's.
-internal sealed class ScopedSharedValues : ISharedValues, IDisposable {
-	private readonly SharedValues store;
-	private readonly HotPanel panel;
-	private bool disposed;
-
-	public ScopedSharedValues(SharedValues store, HotPanel panel) {
-		this.store = store;
-		this.panel = panel;
-		store.Changed += OnChanged;
-	}
-
-	public event Action<string>? Posted;
-
-	public IReadOnlyCollection<string> Keys => store.Keys;
-
-	public void Post(string key, object? value) {
-		store.Post(key, value);
-	}
-
-	public T? Read<T>(string key) {
-		return TryRead<T>(key, out var value) ? value : default;
-	}
-
-	public bool TryRead<T>(string key, [System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out T value) {
-		if (store.TryRead(key, out var stored) && stored is T typed) {
-			value = typed;
-			return true;
-		}
-
-		value = default;
-		return false;
-	}
-
-	public void Dispose() {
-		disposed = true;
-		Posted = null;
-		store.Changed -= OnChanged;
-	}
-
-	private void OnChanged(string key) {
-		if (disposed) {
-			return;
-		}
-
-		try {
-			Posted?.Invoke(key);
-		}
-		catch (Exception exception) when (exception is not OutOfMemoryException) {
-			panel.Report($"{exception.GetType().Name}: {exception.Message}", isError: true);
-		}
 	}
 }

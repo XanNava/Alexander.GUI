@@ -14,6 +14,7 @@
     <SolidColorBrush x:Key="ai" Color="#4EC9B0" />
     <SolidColorBrush x:Key="worker" Color="#D16969" />
     <SolidColorBrush x:Key="folder" Color="#9ACD5A" />
+    <SolidColorBrush x:Key="question" Color="#E86FA8" />
   </Border.Resources>
   <!-- 30 high inside (the frame makes the part 32, like the line's buttons);
        the text box grows taller for a multi-line AI part, the rest stay at

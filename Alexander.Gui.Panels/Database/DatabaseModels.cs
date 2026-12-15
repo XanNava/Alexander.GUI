@@ -6,8 +6,18 @@ namespace Alexander.Gui.Panels.Database;
 // tab, the table, each database's relation fan, recent searches, the chart's settings.
 internal sealed class DatabaseState {
 	public string? File { get; set; }
+
+	// The tab that was open before the tabs became a dock (Dock below): shown once when there is no Dock yet.
 	public string? Tab { get; set; }
 	public string? Table { get; set; }
+
+	// How the tabs are grouped (the MiniDock's layout): which tabs sit together, in what order, which is open,
+	// how the groups are split and sized.
+	public string? Dock { get; set; }
+
+	// The Table view's toggle. True (Selected): a bubble clicked on the Visualizer becomes the table the view shows (the
+	// Table box follows). False (Active): the view stays on the Table box's table and the bubble is only marked.
+	public bool FollowSelected { get; set; } = true;
 
 	// The database opened last in each folder (a folder can hold several .adb files).
 	public Dictionary<string, string> FolderChoices { get; set; } = [];
@@ -15,6 +25,12 @@ internal sealed class DatabaseState {
 	public double Unit { get; set; } = 130;
 	public List<string> Searches { get; set; } = [];
 	public Dictionary<string, List<FanNode>> Fans { get; set; } = [];
+
+	// The visualizer's sub graphs, by database: the bubbles that were opened (or, for the ones that start open, closed)
+	// with their +/- - their ids flip from how they start - and the version each worker's graph shows (by the
+	// worker database's file).
+	public Dictionary<string, List<string>> Flipped { get; set; } = [];
+	public Dictionary<string, long> Versions { get; set; } = [];
 	public ChartState Chart { get; set; } = new();
 
 	// How wide the columns were dragged to: by table, then by field (the TableView's Widths).
@@ -45,6 +61,9 @@ internal sealed class TableInfo {
 	public int Rows { get; set; }
 	public string? Display { get; init; }
 	public string? Label { get; init; }
+
+	// The concept or service this table belongs to (null: not grouped).
+	public string? Group { get; init; }
 	public List<ColumnInfo> Columns { get; init; } = [];
 
 	// Every way this table's rows match another table's: a reference column (either way round) or a key link.
@@ -78,6 +97,9 @@ internal sealed class DatabaseInfo {
 	public string Folder { get; init; } = "";
 	public bool Exists { get; init; }
 	public string Name { get; init; } = "";
+
+	// "alexander" / "panel": made from the application's state (rebuilt, so edits aren't kept); null: an ordinary database.
+	public string? Kind { get; init; }
 	public List<TableInfo> Tables { get; init; } = [];
 	public List<RelationInfo> Relations { get; init; } = [];
 	public List<KeyLinkInfo> Keys { get; init; } = [];
@@ -90,7 +112,8 @@ internal sealed class DatabaseInfo {
 			File = (string?)json["file"] ?? "",
 			Folder = (string?)json["folder"] ?? "",
 			Exists = (bool?)json["exists"] ?? false,
-			Name = (string?)json["name"] ?? ""
+			Name = (string?)json["name"] ?? "",
+			Kind = json["kind"] is JsonValue { } kind && kind.TryGetValue<string>(out var kindName) && kindName.Length > 0 ? kindName : null
 		};
 
 		foreach (var node in json["tables"] as JsonArray ?? []) {
@@ -102,7 +125,8 @@ internal sealed class DatabaseInfo {
 				Name = (string?)table["name"] ?? "",
 				Rows = (int?)table["rows"] ?? 0,
 				Display = (string?)table["display"],
-				Label = (string?)table["label"]
+				Label = (string?)table["label"],
+				Group = table["group"] is JsonValue { } group && group.TryGetValue<string>(out var groupName) && groupName.Length > 0 ? groupName : null
 			};
 
 			foreach (var columnNode in table["columns"] as JsonArray ?? []) {

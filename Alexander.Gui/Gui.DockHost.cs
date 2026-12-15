@@ -1,3 +1,4 @@
+using Alexander.Gui.Chrome;
 using Alexander.Gui.Panels;
 
 using Microsoft.UI.Input;
@@ -20,7 +21,8 @@ namespace Alexander.Gui;
 //   * drag a tab onto the middle of another tab to group them: a group is
 //     one tab after the ordinary tabs - an open or closed folder, its name
 //     and how many tabs; clicking it opens (or closes) its row of tabs under
-//     the strip; right-click to rename it, or show / take out / close /
+//     the strip (underlined in its colour while it is open); right-click to
+//     rename it, change its icon and colour, or show / take out / close /
 //     ungroup its tabs;
 //   * drag a tab onto another of Alexander's windows to dock it there (a
 //     floating window that loses its last tab closes);
@@ -28,44 +30,109 @@ namespace Alexander.Gui;
 //     where a half-transparent preview under the cursor showed it;
 //   * drag the bars between groups to resize;
 //   * right-click a tab for Close / Float / Dock in main window / Split.
-internal sealed class DockHost : UserControl {
-	// SubBar / SubStrip: the group bar - the tabs of the group showing, under the strip.
-	// Tools: the far right of the strip - the showing panel's refresh and gear.
-	private sealed record GroupView(TabGroup Group, Grid View, Border Body, StackPanel Strip, FrameworkElement Header, Border SubBar, StackPanel SubStrip, StackPanel Tools);
+internal sealed partial class DockHost : UserControl {
 
 	// Segoe MDL2 Assets: Refresh, Settings (the gear).
 	private static readonly string RefreshGlyph = ((char)0xE72C).ToString();
 	private static readonly string GearGlyph = ((char)0xE713).ToString();
 	private static readonly string OutputGlyph = ((char)0xE8FD).ToString();
 
-	private readonly record struct DropTarget(TabGroup Group, DockZone Zone, Rect Area, int? Index, IPanel? StackOn = null);
+	// Segoe MDL2 Assets: QuickNote - the notepad button (a text file of to do's and requests for the panel).
+	private static readonly string NotesGlyph = ((char)0xE70B).ToString();
 
-	// A group's tab in the strip: its stack and its tabs, in tab order.
-	private sealed record StackTag(TabStack Stack, List<IPanel> Members);
+	// Segoe MDL2 Assets: Lock, Unlock (a panel's lock, next to its gear).
+	private static readonly string LockedGlyph = ((char)0xE72E).ToString();
+	private static readonly string UnlockedGlyph = ((char)0xE785).ToString();
 
-	// Segoe MDL2 Assets: Folder (closed), FolderOpen - a group of tabs, which is the dock's own
-	// (blue, like the System panels), not a panel's.
-	private static readonly string FolderClosedGlyph = ((char)0xE8B7).ToString();
-	private static readonly string FolderOpenGlyph = ((char)0xE838).ToString();
-
-	// The font a panel's tab icon is a glyph of, unless its PanelTabIcon names another.
-	private const string DefaultIconFont = "Segoe MDL2 Assets";
-
-	// A panel's tab: the row holding its icon (when it has one) and title.
-	private sealed record TabParts(StackPanel Row, TextBlock Icon);
-
-	private readonly DockManager manager;
 	private readonly Grid content = new();
 	private readonly Canvas overlay = new() { IsHitTestVisible = false };
 	private readonly Border highlight = new() { Visibility = Visibility.Collapsed, CornerRadius = new CornerRadius(4) };
 	private readonly List<GroupView> groupViews = [];
-	private readonly Dictionary<string, TextBlock> titles = new();
-	private readonly Dictionary<string, TabParts> tabParts = new();
 
 	// Each node's visual from the last Render (reused by the next), and the
 	// ones the Render under way has placed.
 	private Dictionary<DockNode, FrameworkElement> built = [];
 	private Dictionary<DockNode, FrameworkElement> building = [];
+
+	// Where the cursor's tip sits in a floated window: on its tab.
+	private static readonly Point TabGrip = new(40, 15);
+
+	// --- the group's body: its panels, kept --------------------------------
+
+	// A tab group's body holds every panel of the group that has been shown,
+	// one on top of the other: the one showing visible, the rest hidden. A
+	// hidden panel stays loaded, so switching back to it shows it as it was -
+	// taking it out and putting it back made it load (and refresh) again each
+	// time. A panel leaves the body when it leaves the group.
+	private static readonly object DeckMarker = new();
+
+	// One tab group's view: the bar above (the strip of tabs, the group bar under it, the showing panel's
+	// buttons - the Alexander.Gui.Chrome project's, hot-loaded, or BasicTabBar when that isn't there) and
+	// the body under it holding its panels.
+	private sealed class GroupView(TabGroup group, Grid view, Border body) {
+		public TabGroup Group { get; } = group;
+		public Grid View { get; } = view;
+		public Border Body { get; } = body;
+		public ITabBar Bar { get; set; } = null!;
+		public ITabBarHost BarHost { get; set; } = null!;
+	}
+
+	// What a group's tab bar asks of the GUI (the bar only knows the tabs by their keys: the panels, and
+	// the groups of tabs, themselves).
+	private sealed class GroupBarHost(DockHost dock, TabGroup group) : ITabBarHost, ITabDragHost {
+		public void Select(object key) {
+			dock.SelectAndFocus(group, key);
+		}
+
+		public void AttachDrag(FrameworkElement tab, object key) {
+			dock.AttachBarDrag(group, tab, key);
+		}
+
+		public ITabDragHost Drag => this;
+
+		// The pointer side of a drag is the tab bar's (ITabDragHost); what a place is, is the dock's.
+		public UIElement Space => dock;
+
+		public Point? ToScreen(Point position) {
+			return dock.ToScreen(position);
+		}
+
+		public Point? FromScreen(Point screen) {
+			return dock.FromScreen(screen);
+		}
+
+		public bool TryGetCursor(out int x, out int y) {
+			return NativeWindows.TryGetCursor(out x, out y);
+		}
+
+		public bool IsPrimaryButtonDown() {
+			return NativeWindows.IsPrimaryButtonDown();
+		}
+
+		public void Over(object key, Point position) {
+			dock.TabDragOver(group, key, position);
+		}
+
+		public void Drop(object key, Point position) {
+			dock.TabDragDrop(group, key, position);
+		}
+
+		public void Click(object key) {
+			dock.TabDragClick(group, key);
+		}
+
+		public IReadOnlyList<TabCommand> CommandsFor(object key) {
+			return dock.CommandsFor(group, key);
+		}
+
+		public void SetStackLook(object stack, string? icon, string? color) {
+			dock.SetStackLook(group, stack, icon, color);
+		}
+	}
+
+	private readonly record struct DropTarget(TabGroup Group, DockZone Zone, Rect Area, int? Index, IPanel? StackOn = null);
+
+	private readonly DockManager manager;
 
 	// Set while a tab is held down: ends the drag (position, released).
 	private Action<Point, bool>? activeDragFinish;
@@ -77,9 +144,6 @@ internal sealed class DockHost : UserControl {
 	// with previewFailed set, where it can't be shown (not Windows).
 	private DragPreview? preview;
 	private bool previewFailed;
-
-	// Where the cursor's tip sits in a floated window: on its tab.
-	private static readonly Point TabGrip = new(40, 15);
 
 	public DockHost(DockManager manager, Window window, bool isMain) {
 		this.manager = manager;
@@ -100,100 +164,70 @@ internal sealed class DockHost : UserControl {
 		layer.Children.Add(overlay);
 		Content = layer;
 
+		// A floating window's input counts for the screen recorder's input log too (the main window's root has it).
+		if (!isMain) {
+			InputTap.Attach(this);
+		}
+
 		// A panel's refresh / gear changed: its group's tab bar shows it.
 		Loaded += (_, _) => PanelTools.Changed += OnPanelToolsChanged;
 		Unloaded += (_, _) => PanelTools.Changed -= OnPanelToolsChanged;
 	}
 
 	private void OnPanelToolsChanged(IPanel panel) {
-		foreach (var groupView in groupViews.Where(view => ReferenceEquals(view.Group.Selected, panel))) {
-			UpdateTools(groupView);
+		foreach (var groupView in groupViews.Where(view => ReferenceEquals(view.Group.Selected, panel)).ToList()) {
+			RefreshBar(groupView);
 		}
 	}
 
-	// The far right of the strip: the showing panel's output log button, its refresh, then its gear
-	// (when it has settings - they open in place of its content).
-	//
-	// The two buttons are made once per tab group and kept: switching tabs
-	// only changes how they look (and whether they show), so they don't
-	// vanish and come back with every tab picked. A click acts on the panel
-	// showing then.
-	private void UpdateTools(GroupView groupView) {
-		var theme = manager.Theme;
-		var tools = groupView.Group.Selected as IPanelTools;
+	// The far right of the strip (the bar draws them): the showing panel's notepad, output log, refresh,
+	// lock (only for a panel that has one - the Files panel's) and gear (when it has settings - they open
+	// in place of its content). All of them, always in this order; the ones that don't apply are not
+	// Visible, so the bar's buttons keep their places and don't vanish and come back with every tab
+	// picked. A click acts on the panel showing then.
+	private List<TabTool> ToolsFor(TabGroup group) {
+		var showing = group.Selected;
+		var tools = showing as IPanelTools;
+		var locked = tools is { HasLock: true, IsLocked: true };
 
-		Button Tool(string key, string glyph, Action<IPanelTools> act) {
-			if (groupView.Tools.Children.OfType<Button>().FirstOrDefault(have => Equals(have.Tag, key)) is { } kept) {
-				return kept;
-			}
+		// The notepad first, for every kind of panel: its to do / requests file, in the Text editor.
+		return [
+			new TabTool(
+				"notes", NotesGlyph,
+				showing is null ? "" : $"To do and requests for {PanelNotes.NameOf(showing)} (a text file)",
+				false, showing is not null,
+				() => {
+					if (group.Selected is { } panel) {
+						PanelNotes.Open(manager, panel);
+					}
+				}),
 
-			var button = new Button {
-				Tag = key,
-				Content = new FontIcon { Glyph = glyph, FontSize = 14 },
-				Padding = new Thickness(7, 4, 7, 4),
-				MinWidth = 0,
-				MinHeight = 0,
-				Margin = new Thickness(2, 0, 0, 0),
-				BorderThickness = new Thickness(0),
-				VerticalAlignment = VerticalAlignment.Center
-			};
+			// Then the output log, refresh, the lock and the gear.
+			new TabTool(
+				"output", OutputGlyph,
+				tools is { OutputOpen: true } ? "Hide the output" : "Show the output",
+				tools is { OutputOpen: true }, tools is { HasOutput: true },
+				() => (group.Selected as IPanelTools)?.ToggleOutput()),
 
-			button.Click += (_, _) => {
-				if (groupView.Group.Selected is IPanelTools showing) {
-					act(showing);
-				}
-			};
+			new TabTool(
+				"refresh", RefreshGlyph,
+				tools is { IsRefreshing: true } ? "Refreshing…" : "Refresh",
+				tools is { IsRefreshing: true }, tools is { CanRefresh: true },
+				() => (group.Selected as IPanelTools)?.Refresh()),
 
-			groupView.Tools.Children.Add(button);
-			return button;
-		}
+			new TabTool(
+				"lock", locked ? LockedGlyph : UnlockedGlyph,
+				tools is { HasLock: true } ? tools.LockTip : "",
+				locked, tools is { HasLock: true },
+				() => (group.Selected as IPanelTools)?.ToggleLock()),
 
-		void Show(Button button, bool shown, bool lit, string tip) {
-			button.Visibility = shown ? Visibility.Visible : Visibility.Collapsed;
-
-			if (!shown) {
-				return;
-			}
-
-			if (button.Content is FontIcon icon) {
-				icon.Foreground = lit ? theme.Accent : theme.Muted;
-			}
-
-			button.Background = lit ? theme.Background : theme.Transparent;
-
-			if (!Equals(ToolTipService.GetToolTip(button), tip)) {
-				ToolTipService.SetToolTip(button, tip);
-			}
-		}
-
-		// The output log first, then refresh, then the gear (made in that order, once).
-		Show(
-			Tool("output", OutputGlyph, showing => showing.ToggleOutput()),
-			tools is { HasOutput: true },
-			tools is { OutputOpen: true },
-			tools is { OutputOpen: true } ? "Hide the output" : "Show the output");
-
-		Show(
-			Tool("refresh", RefreshGlyph, showing => showing.Refresh()),
-			tools is { CanRefresh: true },
-			tools is { IsRefreshing: true },
-			tools is { IsRefreshing: true } ? "Refreshing…" : "Refresh");
-
-		Show(
-			Tool("gear", GearGlyph, showing => showing.ToggleSettings()),
-			tools is { HasSettings: true },
-			tools is { SettingsOpen: true },
-			tools is { SettingsOpen: true } ? "Close the settings" : "Settings");
+			new TabTool(
+				"gear", GearGlyph,
+				tools is { SettingsOpen: true } ? "Close the settings" : "Settings",
+				tools is { SettingsOpen: true }, tools is { HasSettings: true },
+				() => (group.Selected as IPanelTools)?.ToggleSettings())
+		];
 	}
-
-	// --- the group's body: its panels, kept --------------------------------
-
-	// A tab group's body holds every panel of the group that has been shown,
-	// one on top of the other: the one showing visible, the rest hidden. A
-	// hidden panel stays loaded, so switching back to it shows it as it was -
-	// taking it out and putting it back made it load (and refresh) again each
-	// time. A panel leaves the body when it leaves the group.
-	private static readonly object DeckMarker = new();
 
 	private static Grid? DeckOf(Border body) {
 		return body.Child is Grid deck && ReferenceEquals(deck.Tag, DeckMarker) ? deck : null;
@@ -259,8 +293,6 @@ internal sealed class DockHost : UserControl {
 
 		var previousViews = groupViews.ToList();
 		groupViews.Clear();
-		titles.Clear();
-		tabParts.Clear();
 		building = [];
 
 		FrameworkElement? root = null;
@@ -327,16 +359,18 @@ internal sealed class DockHost : UserControl {
 		return names.Count == 0 ? "no tabs" : string.Join(", ", names.Take(3)) + (names.Count > 3 ? ", …" : "");
 	}
 
+	// A panel was retitled, or its icon changed (PanelLogic.TabIcon): the bar of its group draws the new one.
 	public void UpdateTitle(IPanel panel) {
-		if (titles.TryGetValue(panel.ContentId, out var title)) {
-			title.Text = panel.Title;
-		}
+		RefreshBarsOf(panel);
 	}
 
-	// The panel's icon changed (PanelLogic.TabIcon): its tab draws the new one.
 	public void UpdateIcon(IPanel panel) {
-		if (tabParts.TryGetValue(panel.ContentId, out var parts)) {
-			ApplyIcon(parts, panel);
+		RefreshBarsOf(panel);
+	}
+
+	private void RefreshBarsOf(IPanel panel) {
+		foreach (var groupView in groupViews.Where(view => view.Group.Items.Contains(panel)).ToList()) {
+			RefreshBar(groupView);
 		}
 	}
 
@@ -350,16 +384,21 @@ internal sealed class DockHost : UserControl {
 		}
 
 		ShowInBody(groupView, panel);
-		StyleTabs(groupView);
-		UpdateTools(groupView);
 
-		// With groups: the group tab names the one showing, and the group bar
-		// shows (or goes). Not inside the click: it rebuilds the tab clicked.
-		if (group.StackOf.Count > 0 || groupView.SubBar.Visibility == Visibility.Visible) {
-			UiThread.Post(() => {
-				FillStrip(groupView);
-				StyleTabs(groupView);
-			});
+		// With groups: the group tab names the one showing, and the group bar shows (or goes) - which
+		// rebuilds tabs, so not inside the click: it would rebuild the tab clicked.
+		if (group.StackOf.Count > 0) {
+			UiThread.Post(() => RefreshBar(groupView));
+		} else {
+			RefreshBar(groupView);
+		}
+	}
+
+	// Shows a panel and gives it the keyboard (the bar's list of tabs, and a group's menu).
+	private void SelectAndFocus(TabGroup group, object key) {
+		if (key is IPanel panel) {
+			Select(group, panel);
+			panel.Element.Focus(FocusState.Programmatic);
 		}
 	}
 
@@ -495,9 +534,8 @@ internal sealed class DockHost : UserControl {
 		return bar;
 	}
 
-	// The group's view from last time when there is one: its tabs are
-	// redone (cheap), and the panel showing stays put unless another one
-	// is picked now.
+	// The group's view from last time when there is one: its bar redraws itself from what the group is
+	// now (cheap), and the panel showing stays put unless another one is picked now.
 	private Grid BuildGroup(TabGroup group, List<GroupView> previousViews) {
 		if (previousViews.FirstOrDefault(view => view.Group == group) is not { } existing) {
 			return BuildNewGroup(group);
@@ -506,22 +544,9 @@ internal sealed class DockHost : UserControl {
 		var theme = manager.Theme;
 		existing.View.Background = theme.Surface;
 		existing.Body.Background = theme.Background;
-
-		if (existing.Header is ScrollViewer scroller) {
-			scroller.Background = theme.Surface;
-		}
-
-		if (existing.Tools.Parent is Grid headerRow) {
-			headerRow.Background = theme.Surface;
-		}
-
-		existing.SubBar.Background = theme.Background;
-		existing.SubBar.BorderBrush = theme.Border;
 		groupViews.Add(existing);
-		FillStrip(existing);
 
 		ShowSelected(existing);
-		StyleTabs(existing);
 		return existing.View;
 	}
 
@@ -550,65 +575,24 @@ internal sealed class DockHost : UserControl {
 			ClearBody(body);
 		}
 
-		UpdateTools(groupView);
+		// The bar: its tabs, the one showing, its buttons.
+		RefreshBar(groupView);
 	}
 
 	private Grid BuildNewGroup(TabGroup group) {
 		var theme = manager.Theme;
-
-		var strip = new StackPanel { Orientation = Orientation.Horizontal };
-		// MinHeight keeps an empty group's strip a drop target too.
-		var stripScroller = new ScrollViewer {
-			MinHeight = 30,
-			Content = strip,
-			HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-			HorizontalScrollMode = ScrollMode.Enabled,
-			VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
-			VerticalScrollMode = ScrollMode.Disabled,
-			Background = theme.Surface
-		};
-
 		var body = new Border { Background = theme.Background };
 
-		// The group bar: shown while one of a group's tabs is.
-		var subStrip = new StackPanel { Orientation = Orientation.Horizontal };
-		var subBar = new Border {
-			Child = new ScrollViewer {
-				Content = subStrip,
-				HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-				HorizontalScrollMode = ScrollMode.Enabled,
-				VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
-				VerticalScrollMode = ScrollMode.Disabled
-			},
-			Background = theme.Background,
-			BorderBrush = theme.Border,
-			BorderThickness = new Thickness(0, 0, 0, 1),
-			Padding = new Thickness(14, 0, 0, 0),
-			Visibility = Visibility.Collapsed
-		};
-
-		// The strip's far right: the showing panel's refresh and gear.
-		var tools = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 6, 0) };
-		var headerRow = new Grid { Background = theme.Surface };
-		headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-		headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-		Grid.SetColumn(tools, 1);
-		headerRow.Children.Add(stripScroller);
-		headerRow.Children.Add(tools);
-
+		// The bar above, the body under it.
 		var view = new Grid { Background = theme.Surface };
 		view.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-		view.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 		view.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-		Grid.SetRow(subBar, 1);
-		Grid.SetRow(body, 2);
-		view.Children.Add(headerRow);
-		view.Children.Add(subBar);
+		Grid.SetRow(body, 1);
 		view.Children.Add(body);
 
-		var groupView = new GroupView(group, view, body, strip, stripScroller, subBar, subStrip, tools);
+		var groupView = new GroupView(group, view, body) { BarHost = new GroupBarHost(this, group) };
 		groupViews.Add(groupView);
-		FillStrip(groupView);
+		MakeBar(groupView);
 
 		ShowSelected(groupView);
 
@@ -619,770 +603,6 @@ internal sealed class DockHost : UserControl {
 			}
 		};
 
-		StyleTabs(groupView);
 		return view;
-	}
-
-	// The group's tabs: its own tabs first (left), then its groups (right of
-	// them, after a divider); and the group bar - the tabs of the group
-	// showing, under the strip.
-	private void FillStrip(GroupView groupView) {
-		var group = groupView.Group;
-		var theme = manager.Theme;
-		groupView.Strip.Children.Clear();
-
-		foreach (var panel in group.Items.Where(panel => group.StackFor(panel) is null)) {
-			groupView.Strip.Children.Add(BuildTab(groupView, panel));
-		}
-
-		var stacks = group.Items.Select(group.StackFor).OfType<TabStack>().Distinct().ToList();
-
-		if (stacks.Count > 0 && groupView.Strip.Children.Count > 0) {
-			groupView.Strip.Children.Add(new Border {
-				Width = 1,
-				Height = 18,
-				Margin = new Thickness(6, 0, 6, 0),
-				VerticalAlignment = VerticalAlignment.Center,
-				Background = theme.Border
-			});
-		}
-
-		foreach (var stack in stacks) {
-			groupView.Strip.Children.Add(BuildStackTab(groupView, stack, group.Members(stack)));
-		}
-
-		// The group bar: the open group's tabs, if one is open.
-		groupView.SubStrip.Children.Clear();
-
-		if (stacks.FirstOrDefault(stack => stack.Open) is { } showing) {
-			foreach (var member in group.Members(showing)) {
-				groupView.SubStrip.Children.Add(BuildTab(groupView, member));
-			}
-
-			groupView.SubBar.Visibility = Visibility.Visible;
-		} else {
-			groupView.SubBar.Visibility = Visibility.Collapsed;
-		}
-
-		UpdateTools(groupView);
-	}
-
-	// A group of tabs as one tab: an open or closed folder, its name, and
-	// how many tabs it holds (lighter). Clicking it opens or closes its row
-	// of tabs under the strip; right-clicking it has its menu.
-	private Border BuildStackTab(GroupView groupView, TabStack stack, List<IPanel> members) {
-		var theme = manager.Theme;
-
-		var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-		row.Children.Add(new TextBlock {
-			Text = stack.Open ? FolderOpenGlyph : FolderClosedGlyph,
-			FontFamily = new FontFamily(DefaultIconFont),
-			Foreground = theme.GroupBrush(PanelGroup.System),
-			VerticalAlignment = VerticalAlignment.Center
-		});
-		row.Children.Add(new TextBlock {
-			Text = stack.Name,
-			VerticalAlignment = VerticalAlignment.Center,
-			MaxWidth = 240,
-			TextTrimming = TextTrimming.CharacterEllipsis
-		});
-		row.Children.Add(new TextBlock {
-			Text = members.Count.ToString(System.Globalization.CultureInfo.InvariantCulture),
-			Foreground = theme.Muted,
-			FontSize = 11,
-			VerticalAlignment = VerticalAlignment.Center,
-			Margin = new Thickness(0, 0, 6, 0)
-		});
-
-		var tab = new Border {
-			Child = row,
-			Padding = new Thickness(10, 5, 4, 5),
-			BorderThickness = new Thickness(0, 0, 0, 2),
-			Tag = new StackTag(stack, members)
-		};
-
-		// A click (or a double-click) opens it and keeps it open; picking one
-		// of the main tabs closes it. Dragging it moves the whole group, the
-		// way a tab moves.
-		var front = members.Contains(stack.Front) ? stack.Front : members[0];
-
-		AttachTabDrag(
-			tab,
-			groupView,
-			front,
-			onClick: _ => manager.OpenStack(groupView.Group, stack),
-			onDrop: position => DropStack(groupView.Group, stack, position),
-			previewTitle: stack.Name);
-
-		tab.DoubleTapped += (_, e) => e.Handled = true;
-
-		tab.RightTapped += (_, e) => {
-			ShowStackMenu(tab, groupView, stack);
-			e.Handled = true;
-		};
-
-		ToolTipService.SetToolTip(tab, $"{stack.Name}: {string.Join(", ", members.Select(member => member.Title))}. Click to open its tabs (picking a main tab closes them); drag to move the group; right-click to rename it.");
-		return tab;
-	}
-
-	// The group's drop-down: every tab in it (the one showing ticked) - pick
-	// one to show it; then take one out, close one, or ungroup them all.
-	private void ShowStackMenu(FrameworkElement anchor, GroupView groupView, TabStack stack) {
-		var group = groupView.Group;
-		var members = group.Members(stack);
-		var menu = new MenuFlyout();
-
-		var rename = new MenuFlyoutItem { Text = "Rename group…" };
-		rename.Click += (_, _) => RenameStackAsync(group, stack).Forget("Renaming a tab group");
-		menu.Items.Add(rename);
-		menu.Items.Add(new MenuFlyoutSeparator());
-
-		foreach (var member in members) {
-			var item = new ToggleMenuFlyoutItem { Text = member.Title, IsChecked = ReferenceEquals(member, group.Selected) };
-			item.Click += (_, _) => {
-				Select(group, member);
-				member.Element.Focus(FocusState.Programmatic);
-			};
-			menu.Items.Add(item);
-		}
-
-		menu.Items.Add(new MenuFlyoutSeparator());
-
-		MenuFlyoutSubItem Sub(string text, Action<IPanel> act) {
-			var sub = new MenuFlyoutSubItem { Text = text };
-
-			foreach (var member in members) {
-				var item = new MenuFlyoutItem { Text = member.Title };
-				item.Click += (_, _) => act(member);
-				sub.Items.Add(item);
-			}
-
-			return sub;
-		}
-
-		menu.Items.Add(Sub("Take out of the group", member => manager.TakeOutOfStack(group, member)));
-		menu.Items.Add(Sub("Close", manager.Close));
-
-		var ungroup = new MenuFlyoutItem { Text = "Ungroup all" };
-		ungroup.Click += (_, _) => manager.Ungroup(group, stack);
-		menu.Items.Add(ungroup);
-
-		menu.ShowAt(anchor, new FlyoutShowOptions { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft });
-	}
-
-	// Asks for the group's new name.
-	private async Task RenameStackAsync(TabGroup group, TabStack stack) {
-		if (XamlRoot is null) {
-			return;
-		}
-
-		var box = new TextBox { Text = stack.Name, MinWidth = 280 };
-		box.SelectAll();
-
-		var dialog = new ContentDialog {
-			Title = "Rename group",
-			Content = box,
-			PrimaryButtonText = "Rename",
-			CloseButtonText = "Cancel",
-			DefaultButton = ContentDialogButton.Primary,
-			XamlRoot = XamlRoot
-		};
-
-		if (await Diagnostics.ShowDialogAsync(dialog) == ContentDialogResult.Primary) {
-			manager.RenameStack(group, stack, box.Text);
-		}
-	}
-
-	// A strip child's first panel in tab order (a group's first tab).
-	private static IPanel? FirstPanel(TabGroup group, FrameworkElement element) {
-		return element.Tag switch {
-			IPanel panel => panel,
-			StackTag stack => group.Items.FirstOrDefault(stack.Members.Contains),
-			_ => null
-		};
-	}
-
-	// The panel a tab is dropped onto to group with it: a group's front.
-	private static IPanel? FrontPanel(FrameworkElement element) {
-		return element.Tag switch {
-			IPanel panel => panel,
-			StackTag stack => stack.Members.Contains(stack.Stack.Front) ? stack.Stack.Front : stack.Members[0],
-			_ => null
-		};
-	}
-
-	// onClick: what a click (no drag) does instead of showing the tab - given where (this host's coordinates).
-	private Border BuildTab(GroupView groupView, IPanel panel, Action<Point>? onClick = null) {
-		var theme = manager.Theme;
-
-		var title = new TextBlock {
-			Text = panel.Title,
-			VerticalAlignment = VerticalAlignment.Center,
-			MaxWidth = 240,
-			TextTrimming = TextTrimming.CharacterEllipsis
-		};
-
-		titles[panel.ContentId] = title;
-
-		// No ✕: a tab closes from its right-click menu (Close is its first item).
-		var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-		row.Children.Add(title);
-
-		// Its icon, if it has one: the panel says (IPanel.TabIcon) - nothing is decided here.
-		var parts = new TabParts(row, new TextBlock { VerticalAlignment = VerticalAlignment.Center });
-		tabParts[panel.ContentId] = parts;
-		ApplyIcon(parts, panel);
-
-		var tab = new Border {
-			Child = row,
-			Padding = new Thickness(10, 5, 10, 5),
-			BorderThickness = new Thickness(0, 0, 0, 2),
-			Tag = panel
-		};
-
-		AttachTabDrag(tab, groupView, panel, onClick);
-
-		tab.RightTapped += (_, e) => {
-			ShowTabMenu(tab, groupView.Group, panel, e.GetPosition(tab));
-			e.Handled = true;
-		};
-
-		return tab;
-	}
-
-	// The icon before a panel's title: what the panel gives (IPanel.TabIcon - a hot panel asks its
-	// logic, then its [Panel] attribute), coloured by its group (GuiTheme.GroupBrush). In the tab when
-	// there is one and out of it when there isn't, so a tab without an icon keeps no gap.
-	private void ApplyIcon(TabParts parts, IPanel panel) {
-		if (panel.TabIcon is not { IsNone: false } icon) {
-			parts.Row.Children.Remove(parts.Icon);
-			return;
-		}
-
-		var font = icon.Font ?? DefaultIconFont;
-
-		if (parts.Icon.FontFamily?.Source != font) {
-			parts.Icon.FontFamily = new FontFamily(font);
-		}
-
-		parts.Icon.Text = icon.Glyph;
-		parts.Icon.Foreground = manager.Theme.GroupBrush(icon.Group);
-
-		if (!parts.Row.Children.Contains(parts.Icon)) {
-			parts.Row.Children.Insert(0, parts.Icon);
-		}
-	}
-
-	// The tab showing: the panel background and an accent underline. A
-	// group's tab is a lighter shade when another tab is showing.
-	private void StyleTabs(GroupView groupView) {
-		var theme = manager.Theme;
-
-		foreach (var tab in groupView.Strip.Children.OfType<Border>().Concat(groupView.SubStrip.Children.OfType<Border>()).Where(tab => tab.Tag is IPanel or StackTag)) {
-			var isGroup = tab.Tag is StackTag;
-			var selected = tab.Tag is StackTag stack ? stack.Members.Contains(groupView.Group.Selected!) : tab.Tag == groupView.Group.Selected;
-
-			if (tab.Tag is StackTag { Stack.Open: var open }) {
-				// A group: the accent as its trim; the same colour fills it while it's open.
-				tab.Background = open ? theme.AccentWash : selected ? theme.Background : theme.Surface;
-				tab.BorderBrush = theme.Accent;
-				continue;
-			}
-
-			tab.Background = selected ? theme.Background : theme.Surface;
-			tab.BorderBrush = selected ? theme.Accent : theme.Transparent;
-
-			// A theme change recolours its icon (and the panel may have changed it).
-			if (tab.Tag is IPanel shown && tabParts.TryGetValue(shown.ContentId, out var parts)) {
-				ApplyIcon(parts, shown);
-			}
-		}
-	}
-
-	private void ShowTabMenu(FrameworkElement tab, TabGroup group, IPanel panel, Point position) {
-		var menu = new MenuFlyout();
-
-		void Add(string text, Action action) {
-			var item = new MenuFlyoutItem { Text = text };
-			item.Click += (_, _) => action();
-			menu.Items.Add(item);
-		}
-
-		Add("Close", () => manager.RequestClose(panel).Forget("Closing a tab"));
-		menu.Items.Add(new MenuFlyoutSeparator());
-
-		if (IsMain) {
-			Add("Float in a new window", () => manager.Float(panel));
-		} else {
-			Add("Dock in main window", () => manager.DockToMain(panel));
-		}
-
-		// The same as dragging onto another window, as a menu.
-		var others = manager.Hosts.Where(host => host != this && host.Root is not null).ToList();
-
-		if (others.Count > 0) {
-			var moveTo = new MenuFlyoutSubItem { Text = "Move to window" };
-
-			foreach (var host in others) {
-				var item = new MenuFlyoutItem { Text = host.IsMain ? "Main window" : $"Window with {host.Describe()}" };
-				item.Click += (_, _) => manager.MoveTo(panel, host);
-				moveTo.Items.Add(item);
-			}
-
-			menu.Items.Add(moveTo);
-		}
-
-		if (group.Items.Count > 1) {
-			Add("Split right", () => manager.Dock(panel, group, DockZone.Right));
-			Add("Split down", () => manager.Dock(panel, group, DockZone.Bottom));
-		}
-
-		// In a group: out of it, or the whole group apart.
-		if (group.StackFor(panel) is { } stack) {
-			menu.Items.Add(new MenuFlyoutSeparator());
-			Add($"Take {panel.Title} out of the group", () => manager.TakeOutOfStack(group, panel));
-			Add("Ungroup all", () => manager.Ungroup(group, stack));
-		}
-
-		menu.ShowAt(tab, position);
-	}
-
-	// --- tab dragging -------------------------------------------------------
-
-	// A tab drag ends on whichever arrives first: the tab's PointerReleased,
-	// the host's (handledEventsToo - if the release is routed to wherever
-	// the pointer is rather than to the tab holding capture), or the tab's
-	// PointerCaptureLost. On Uno a release outside the capturing element
-	// can arrive only as a lost capture, which used to cancel the drop.
-	//
-	// On Windows a lost capture while the button is still down (showing
-	// the preview window can take it) isn't the end: the drag carries on
-	// by polling the cursor and button until the real release.
-	//
-	// onDrop: what a drop does instead of moving panel (a group's tab moves
-	// all its tabs); previewTitle: the preview window's title then.
-	private void AttachTabDrag(Border tab, GroupView groupView, IPanel panel, Action<Point>? onClick = null, Action<Point>? onDrop = null, string? previewTitle = null) {
-		var pressed = false;
-		var dragging = false;
-		var start = default(Point);
-		var last = default(Point);
-		Microsoft.UI.Dispatching.DispatcherQueueTimer? poller = null;
-
-		// Screen cursor minus ToScreen(pointer): the window frame's offset,
-		// measured on real pointer events so polling can convert back.
-		Point? cursorOffset = null;
-
-		void Track(Point position, bool fromPointer) {
-			last = position;
-
-			if (!dragging && (Math.Abs(last.X - start.X) > 8 || Math.Abs(last.Y - start.Y) > 8)) {
-				dragging = true;
-			}
-
-			if (!dragging) {
-				return;
-			}
-
-			if (fromPointer && NativeWindows.TryGetCursor(out var x, out var y) && ToScreen(position) is { } screen) {
-				cursorOffset = new Point(x - screen.X, y - screen.Y);
-			}
-
-			ShowDragFeedback(position);
-			UpdatePreview(panel, position, previewTitle);
-		}
-
-		void Finish(Point position, bool released) {
-			if (!pressed) {
-				return;
-			}
-
-			pressed = false;
-			activeDragFinish = null;
-			poller?.Stop();
-			poller = null;
-
-			if (dragging) {
-				dragging = false;
-				HideDragFeedback();
-
-				// Not inside the event: the drop rebuilds the strip this
-				// tab lives in.
-				UiThread.Post(() => {
-					if (onDrop is null) {
-						DropPanelSafely(panel, position);
-						return;
-					}
-
-					try {
-						onDrop(position);
-					}
-					catch (Exception exception) {
-						Diagnostics.Report("Docking a group of tabs", exception);
-					}
-				});
-			} else if (released && onClick is not null) {
-				onClick(position);
-			} else if (released) {
-				Select(groupView.Group, panel);
-				panel.Element.Focus(FocusState.Programmatic);
-			}
-		}
-
-		void StartPolling() {
-			if (poller is not null) {
-				return;
-			}
-
-			poller = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread().CreateTimer();
-			poller.Interval = TimeSpan.FromMilliseconds(15);
-			poller.Tick += (_, _) => {
-				if (!NativeWindows.IsPrimaryButtonDown()) {
-					Finish(last, released: true);
-					return;
-				}
-
-				if (cursorOffset is { } offset
-					&& NativeWindows.TryGetCursor(out var x, out var y)
-					&& FromScreen(new Point(x - offset.X, y - offset.Y)) is { } local) {
-
-					Track(local, fromPointer: false);
-				}
-			};
-
-			poller.Start();
-		}
-
-		tab.PointerPressed += (_, e) => {
-			var point = e.GetCurrentPoint(this);
-
-			if (!point.Properties.IsLeftButtonPressed) {
-				return;
-			}
-
-			pressed = true;
-			dragging = false;
-			cursorOffset = null;
-			start = last = point.Position;
-			activeDragFinish = Finish;
-			tab.CapturePointer(e.Pointer);
-			e.Handled = true;
-		};
-
-		tab.PointerMoved += (_, e) => {
-			if (pressed) {
-				Track(e.GetCurrentPoint(this).Position, fromPointer: true);
-			}
-		};
-
-		tab.PointerReleased += (_, e) => {
-			if (!pressed) {
-				return;
-			}
-
-			// Finish first: releasing capture raises PointerCaptureLost.
-			Finish(e.GetCurrentPoint(this).Position, released: true);
-			tab.ReleasePointerCapture(e.Pointer);
-			e.Handled = true;
-		};
-
-		tab.PointerCaptureLost += (_, _) => {
-			if (pressed && dragging && cursorOffset is not null && NativeWindows.IsPrimaryButtonDown()) {
-				StartPolling();
-				return;
-			}
-
-			Finish(last, released: false);
-		};
-	}
-
-	// Where a window floated from a drop at position should put its outer
-	// corner: so the cursor lands on its tab. Same screen space as
-	// ToScreen (outer corners), so the frame offset cancels out.
-	private PointInt32? FloatPosition(Point position) {
-		if (ToScreen(position) is not { } screen) {
-			return null;
-		}
-
-		var scale = XamlRoot?.RasterizationScale ?? 1;
-
-		return new PointInt32 {
-			X = (int)Math.Round(screen.X - TabGrip.X * scale),
-			Y = (int)Math.Round(screen.Y - TabGrip.Y * scale)
-		};
-	}
-
-	// Shows the preview while the pointer is outside every window.
-	private void UpdatePreview(IPanel panel, Point position, string? title = null) {
-		if (Locate(position) is not null || FloatPosition(position) is not { } corner) {
-			preview?.Hide();
-			return;
-		}
-
-		if (preview is null && !previewFailed) {
-			var size = DockManager.FloatSize(panel);
-			preview = DragPreview.TryCreate(manager.Theme, title ?? panel.Title, size.Width, size.Height);
-			previewFailed = preview is null;
-		}
-
-		preview?.MoveTo(corner);
-
-		if (preview is { Usable: false }) {
-			preview.Close();
-			preview = null;
-			previewFailed = true;
-		}
-	}
-
-	private void ClosePreview() {
-		var hadPreview = preview is not null;
-		preview?.Close();
-		preview = null;
-		previewFailed = false;
-
-		// Showing it took activation from this window; give it back (the
-		// drop activates wherever the tab lands after this).
-		if (hadPreview) {
-			Window.Activate();
-		}
-	}
-
-	private void DropPanelSafely(IPanel panel, Point position) {
-		try {
-			DropPanel(panel, position);
-		}
-		catch (Exception exception) {
-			Diagnostics.Report("Docking a tab", exception);
-		}
-	}
-
-	// Where a tab dropped at position (this host's coordinates) would go:
-	//   * on a group's tab strip - joins that group as a tab at the slot
-	//     under the pointer (or reorders, in its own group);
-	//   * in the outer quarter of a group's body - docks beside it;
-	//   * in the middle of the body - joins it as the last tab.
-	private DropTarget? HitTest(Point position) {
-		foreach (var groupView in groupViews) {
-			var bounds = Bounds(groupView.View);
-
-			if (!bounds.Contains(position) || bounds.Width <= 0 || bounds.Height <= 0) {
-				continue;
-			}
-
-			var header = Bounds(groupView.Header);
-			var stripBottom = header.Height > 0 ? header.Bottom : bounds.Y;
-
-			if (position.Y <= stripBottom) {
-				// The middle half of a tab: stack onto it.
-				foreach (var child in groupView.Strip.Children.OfType<FrameworkElement>()) {
-					var tab = Bounds(child);
-
-					if (position.X >= tab.X + tab.Width / 4 && position.X <= tab.Right - tab.Width / 4 && FrontPanel(child) is { } onto) {
-						return new DropTarget(groupView.Group, DockZone.Center, tab, null, onto);
-					}
-				}
-
-				var (index, x) = InsertionPoint(groupView, position.X, bounds);
-				var slot = new Rect(x - 2, bounds.Y, 4, Math.Max(4, stripBottom - bounds.Y));
-				return new DropTarget(groupView.Group, DockZone.Center, slot, index);
-			}
-
-			// On the group bar: into that group (a tab of it already: nothing).
-			if (groupView.SubBar.Visibility == Visibility.Visible
-				&& Bounds(groupView.SubBar) is { Height: > 0 } bar
-				&& bar.Contains(position)
-				&& groupView.Group.StackOf.Values.FirstOrDefault(stack => stack.Open) is { } open
-				&& groupView.Group.Members(open).FirstOrDefault() is { } showing) {
-
-				return new DropTarget(groupView.Group, DockZone.Center, bar, null, showing);
-			}
-
-			if (groupView.SubBar.Visibility == Visibility.Visible && Bounds(groupView.SubBar) is { Height: > 0 } below) {
-				stripBottom = Math.Max(stripBottom, below.Bottom);
-			}
-
-			var body = new Rect(bounds.X, stripBottom, bounds.Width, Math.Max(1, bounds.Bottom - stripBottom));
-			var nx = (position.X - body.X) / body.Width;
-			var ny = (position.Y - body.Y) / body.Height;
-
-			var zone = nx < 0.25 ? DockZone.Left
-				: nx > 0.75 ? DockZone.Right
-				: ny < 0.25 ? DockZone.Top
-				: ny > 0.75 ? DockZone.Bottom
-				: DockZone.Center;
-
-			var area = zone switch {
-				DockZone.Left => new Rect(bounds.X, bounds.Y, bounds.Width / 2, bounds.Height),
-				DockZone.Right => new Rect(bounds.X + bounds.Width / 2, bounds.Y, bounds.Width / 2, bounds.Height),
-				DockZone.Top => new Rect(bounds.X, bounds.Y, bounds.Width, bounds.Height / 2),
-				DockZone.Bottom => new Rect(bounds.X, bounds.Y + bounds.Height / 2, bounds.Width, bounds.Height / 2),
-				_ => bounds
-			};
-
-			return new DropTarget(groupView.Group, zone, area, null);
-		}
-
-		return null;
-	}
-
-	// The tab slot nearest x: before the first tab whose middle is to the
-	// right of it. Returns the slot and where to draw the marker.
-	private (int Index, double X) InsertionPoint(GroupView groupView, double x, Rect groupBounds) {
-		var tabs = groupView.Strip.Children.OfType<FrameworkElement>().ToList();
-		var edge = groupBounds.X + 4;
-
-		// A strip slot counts a stack as one; the index is in the group's tabs.
-		int ItemsIndex(int slot) => slot < tabs.Count && FirstPanel(groupView.Group, tabs[slot]) is { } first
-			? groupView.Group.Items.IndexOf(first)
-			: groupView.Group.Items.Count;
-
-		for (var index = 0; index < tabs.Count; index++) {
-			var tab = Bounds(tabs[index]);
-
-			if (x < tab.X + tab.Width / 2) {
-				return (ItemsIndex(index), tab.X);
-			}
-
-			edge = tab.Right;
-		}
-
-		return (groupView.Group.Items.Count, edge);
-	}
-
-	private Rect Bounds(FrameworkElement element) {
-		return element
-			.TransformToVisual(this)
-			.TransformBounds(new Rect(0, 0, element.ActualWidth, element.ActualHeight));
-	}
-
-	// --- across windows ------------------------------------------------------
-
-	// Which window is under position (this host's coordinates, which run
-	// past its edges while the tab holds the pointer), and where in it.
-	// Other windows are found through screen coordinates; topmost guess:
-	// floating windows before the main one.
-	private (DockHost Host, Point Local)? Locate(Point position) {
-		if (new Rect(0, 0, ActualWidth, ActualHeight).Contains(position)) {
-			return (this, position);
-		}
-
-		if (ToScreen(position) is not { } screen) {
-			return null;
-		}
-
-		foreach (var host in manager.Hosts.Reverse()) {
-			if (host != this
-				&& host.FromScreen(screen) is { } local
-				&& new Rect(0, 0, host.ActualWidth, host.ActualHeight).Contains(local)) {
-
-				return (host, local);
-			}
-		}
-
-		return null;
-	}
-
-	// Screen pixels via the window's position. Every Alexander window has
-	// the same frame, so measuring from the outer corner instead of the
-	// client area cancels out between them. Null where the desktop host
-	// can't report window positions.
-	private Point? ToScreen(Point local) {
-		try {
-			var origin = Window.AppWindow.Position;
-			var scale = XamlRoot?.RasterizationScale ?? 1;
-			var inWindow = TransformToVisual(null).TransformPoint(local);
-			return new Point(origin.X + inWindow.X * scale, origin.Y + inWindow.Y * scale);
-		}
-		catch {
-			return null;
-		}
-	}
-
-	private Point? FromScreen(Point screen) {
-		try {
-			var origin = Window.AppWindow.Position;
-			var scale = XamlRoot?.RasterizationScale ?? 1;
-			var inWindow = new Point((screen.X - origin.X) / scale, (screen.Y - origin.Y) / scale);
-			return TransformToVisual(null).Inverse?.TransformPoint(inWindow);
-		}
-		catch {
-			return null;
-		}
-	}
-
-	private void ShowDragFeedback(Point position) {
-		var located = Locate(position);
-
-		if (hoverHost is not null && hoverHost != located?.Host) {
-			hoverHost.HideDropTarget();
-		}
-
-		hoverHost = located?.Host;
-		located?.Host.ShowDropTarget(located.Value.Local);
-	}
-
-	private void HideDragFeedback() {
-		hoverHost?.HideDropTarget();
-		hoverHost = null;
-		HideDropTarget();
-		ClosePreview();
-	}
-
-	private void ShowDropTarget(Point position) {
-		if (HitTest(position) is not { } hit) {
-			HideDropTarget();
-			return;
-		}
-
-		Canvas.SetLeft(highlight, hit.Area.X);
-		Canvas.SetTop(highlight, hit.Area.Y);
-		highlight.Width = hit.Area.Width;
-		highlight.Height = hit.Area.Height;
-		highlight.Visibility = Visibility.Visible;
-	}
-
-	private void HideDropTarget() {
-		highlight.Visibility = Visibility.Collapsed;
-	}
-
-	// Into a group of whichever window it was dropped on (this one or
-	// another); outside every window, into a new window of its own.
-	private void DropPanel(IPanel panel, Point position) {
-		if (Locate(position) is not { } located) {
-			manager.Float(panel, FloatPosition(position));
-			return;
-		}
-
-		if (located.Host.HitTest(located.Local) is { } hit) {
-			if (hit.StackOn is { } onto) {
-				manager.Stack(panel, hit.Group, onto);
-			} else {
-				manager.Dock(panel, hit.Group, hit.Zone, hit.Index);
-			}
-
-			if (located.Host != this) {
-				located.Host.Window.Activate();
-			}
-		}
-	}
-
-	// A group's tab dropped: all its tabs go where one tab would - onto a
-	// tab, they join its group.
-	private void DropStack(TabGroup group, TabStack stack, Point position) {
-		if (Locate(position) is not { } located) {
-			manager.FloatStack(group, stack, FloatPosition(position));
-			return;
-		}
-
-		if (located.Host.HitTest(located.Local) is { } hit) {
-			if (hit.StackOn is { } onto) {
-				manager.MergeStack(group, stack, hit.Group, onto);
-			} else {
-				manager.DockStack(group, stack, hit.Group, hit.Zone, hit.Index);
-			}
-
-			if (located.Host != this) {
-				located.Host.Window.Activate();
-			}
-		}
 	}
 }

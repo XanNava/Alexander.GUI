@@ -197,8 +197,13 @@
               <Border Tag="aisettings" Visibility="{Binding SettingsVisibility}" VerticalAlignment="Center" />
 
               <StackPanel Orientation="Horizontal" Visibility="{Binding PlainVisibility}">
+                <!-- A row with columns (a worker, the ledger, the sum, the + line) cuts its name with … where its first column
+                     starts (NameRoom), so the text never runs into them; the whole name is the hover (NameTip). Any other
+                     row has no limit (NameRoom is infinite). -->
                 <TextBlock Text="{Binding Text}" Foreground="{Binding Brush}" FontWeight="{Binding Weight}"
-                           FontFamily="{Binding Font}" FontSize="{Binding Size}" TextWrapping="NoWrap" />
+                           FontFamily="{Binding Font}" FontSize="{Binding Size}" TextWrapping="NoWrap"
+                           MaxWidth="{Binding NameRoom}" TextTrimming="CharacterEllipsis"
+                           ToolTipService.ToolTip="{Binding NameTip}" />
                 <TextBlock Text="{Binding Suffix}" Visibility="{Binding SuffixVisibility}" Opacity="0.45" Margin="12,0,0,0"
                            FontFamily="{Binding Font}" FontSize="{Binding Size}" TextWrapping="NoWrap" />
               </StackPanel>
@@ -322,6 +327,14 @@
                            FontFamily="{Binding Font}" FontSize="{Binding Size}" />
               </Border>
             </Grid>
+            <!-- The ledger only: the grip at the right edge of the names column (Tag "namegrip"), the same little line as the
+                 cells' (colgrip) - drag it to make the names wider or narrower (the columns move with it), double-click for
+                 the automatic width. Last, so it is on top. -->
+            <Border Tag="namegrip" Visibility="{Binding NameGripVisibility}" Width="8" HorizontalAlignment="Left" VerticalAlignment="Stretch"
+                    Margin="{Binding NameGripMargin}" Background="#01000000"
+                    ToolTipService.ToolTip="Names: drag the grey line to make this column wider or narrower (a longer name is cut with an ellipsis); double-click it for the automatic width.">
+              <Border Width="2" HorizontalAlignment="Right" Margin="0,2,0,2" Background="{Binding NameGripBrush}" IsHitTestVisible="False" />
+            </Border>
         </Grid>
       </DataTemplate>
     </ListView.ItemTemplate>

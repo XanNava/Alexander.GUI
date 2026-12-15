@@ -24,7 +24,9 @@ internal static class WorkerUsage {
 	}
 
 	// Why to stop (in words), or null: go on. call: the Core call channel (IPanelHost.CallAsync).
-	public static async Task<string?> WhyStopAsync(int stopAtPercent, Func<string, string?, CancellationToken, Task<string?>>? call, CancellationToken token) {
+	// refreshApp: false never drives the Claude app's window to read its usage (a phone-started run while a game runs): only a reading
+	// less than an hour old counts then.
+	public static async Task<string?> WhyStopAsync(int stopAtPercent, Func<string, string?, CancellationToken, Task<string?>>? call, CancellationToken token, bool refreshApp = true) {
 		var share = Math.Clamp(stopAtPercent, 1, 100) / 100m;
 
 		if (call is not null) {
@@ -56,7 +58,7 @@ internal static class WorkerUsage {
 
 		var reading = ReadApp();
 
-		if (reading is null || reading.Value.Age > Fresh) {
+		if (refreshApp && (reading is null || reading.Value.Age > Fresh)) {
 			await ClaudeApp.RefreshUsageAsync(token);
 			reading = ReadApp();
 		}

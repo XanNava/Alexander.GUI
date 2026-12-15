@@ -18,9 +18,14 @@ namespace Alexander.Gui.Panels.Database;
 //     references between tables that are both in the fan.
 //   * The dot on top of every bubble is a + : it lists the tables not in the fan yet (the ones this
 //     table is connected to first) and adds the one you pick to this bubble's fan.
-//   * Click a bubble to make its table the one the tabs show; double-click to open it in the Table tab;
+//   * Click a bubble to make its table the one the tabs show (the Table view's Active / Selected toggle: on Active the
+//     bubble is only marked and the tabs stay on the table in the Table box - PickBubble); double-click to open it in the Table tab;
 //     right-click for Make root, Add its connections, Remove. Root, Expand all, Reset, – + Fit choose
 //     what's in the fan and how big it is. The fan is kept for each database.
+//   * The +/- under a bubble opens it out or shrinks it; a table whose rows have databases of their own (the
+//     Alexander database's Panels and Workers) fans a small bubble for each - the sub graphs, a worker's opening
+//     out into what its steps returned, in the version picked: DatabasePanel.SubGraphs.cs, FanSubGraphs.cs.
+//   * Bubbles never overlap: FanLayout lengthens the lines of a parent whose bubbles would touch.
 public sealed partial class DatabasePanel {
 	private ComboBox fanRoot = null!;
 	private Button fanExpand = null!;
@@ -30,8 +35,10 @@ public sealed partial class DatabasePanel {
 	private Button fanFit = null!;
 	private ScrollViewer fanScroll = null!;
 	private Canvas fanCanvas = null!;
-	private TextBlock fanNote = null!;
 	private bool updatingFan;
+
+	// The bubble clicked while the Table view is on Active: marked, but the tabs stay on the Table box's table.
+	private string? graphPick;
 	private readonly Dictionary<string, Ellipse> fanBubbles = new(StringComparer.OrdinalIgnoreCase);
 
 	private void AttachVisualizer() {
@@ -43,7 +50,6 @@ public sealed partial class DatabasePanel {
 		fanFit = Part<Button>("FanFit");
 		fanScroll = Part<ScrollViewer>("FanScroll");
 		fanCanvas = Part<Canvas>("FanCanvas");
-		fanNote = Part<TextBlock>("FanNote");
 
 		fanRoot.SelectionChanged += (_, _) => {
 			if (!updatingFan && fanRoot.SelectedItem is string root) {
@@ -63,7 +69,7 @@ public sealed partial class DatabasePanel {
 		};
 
 		fanScroll.SizeChanged += (_, _) => {
-			if (tab == "visualizer" && info?.Exists == true) {
+			if (IsShown("visualizer") && info?.Exists == true) {
 				RenderFan();
 			}
 		};
@@ -78,7 +84,6 @@ public sealed partial class DatabasePanel {
 	private void StyleVisualizer() {
 		fanScroll.BorderBrush = Host.Theme.Border;
 		fanScroll.Background = Host.Theme.Surface;
-		fanNote.Foreground = Host.Theme.Muted;
 	}
 
 	private void Zoom(double factor) {
@@ -118,7 +123,7 @@ public sealed partial class DatabasePanel {
 			return known;
 		}
 
-		ResetFan(currentTable ?? info?.Tables.FirstOrDefault()?.Name ?? "");
+		ResetFan(DefaultFanRoot());
 		return file is not null && state.Fans.TryGetValue(file, out var made) ? made : [];
 	}
 
@@ -239,16 +244,28 @@ public sealed partial class DatabasePanel {
 
 	private static float Diameter(double unit) => (float)Math.Clamp(unit * 0.62, 64, 120);
 
+	// The bubbles to place: the fan's tables (each Diameter wide), then their sub bubbles (smaller: SubDiameter).
+	private List<FanItem> FanItems(List<FanNode> fan, float unit, IReadOnlyList<SubNode> subs) {
+		var radius = Diameter(unit) / 2;
+		List<FanItem> items = [.. fan.Select(node => new FanItem(node.Table, node.Parent, radius))];
+		items.AddRange(subs.Select(sub => new FanItem(sub.Id, sub.Parent, SubDiameter(sub.Kind, unit) / 2)));
+		return items;
+	}
+
 	private void FitFan() {
 		var fan = Fan();
+		var subs = SubNodes(fan);
 		var viewW = Math.Max(200, fanScroll.ActualWidth - 8);
 		var viewH = Math.Max(150, fanScroll.ActualHeight - 8);
 		var stagger = Setting("stagger") != "off";
 		var best = 60.0;
 
-		for (var unit = 260.0; unit >= 60; unit -= 5) {
-			var placed = FanLayout.Compute(fan, (float)unit, stagger);
-			var (left, top, right, bottom) = FanLayout.Bounds(placed, Diameter(unit) / 2 + 24);
+		// A big graph (many sub bubbles) is tried in bigger steps: every try places all of them.
+		var stepBy = fan.Count + subs.Count > 150 ? 20 : 5;
+
+		for (var unit = 260.0; unit >= 60; unit -= stepBy) {
+			var placed = FanLayout.Compute(FanItems(fan, (float)unit, subs), (float)unit, stagger);
+			var (left, top, right, bottom) = FanLayout.Bounds(placed, 44);
 			best = unit;
 
 			if (right - left <= viewW && bottom - top <= viewH) {
@@ -266,7 +283,17 @@ public sealed partial class DatabasePanel {
 		fanBubbles.Clear();
 
 		if (info is null || info.Tables.Count == 0) {
-			fanNote.Text = "This database has no tables yet: add one with + Table, then point columns at other tables to see them here.";
+			// The one line that stays: with no tables there is nothing else to look at.
+			var empty = new TextBlock {
+				Text = "This database has no tables yet: add one with + Table, then point columns at other tables to see them here.",
+				TextWrapping = TextWrapping.Wrap,
+				Width = Math.Max(160, fanScroll.ActualWidth - 40),
+				Foreground = Host.Theme.Muted
+			};
+
+			Canvas.SetLeft(empty, 12);
+			Canvas.SetTop(empty, 12);
+			fanCanvas.Children.Add(empty);
 			return;
 		}
 
@@ -283,10 +310,12 @@ public sealed partial class DatabasePanel {
 		updatingFan = false;
 
 		var unit = (float)state.Unit;
-		var placed = FanLayout.Compute(fan, unit, Setting("stagger") != "off");
+		var subList = SubNodes(fan);
+		var subs = subList.ToDictionary(sub => sub.Id, StringComparer.OrdinalIgnoreCase);
+		var placed = FanLayout.Compute(FanItems(fan, unit, subList), unit, Setting("stagger") != "off");
 		var diameter = Diameter(unit);
 		var radius = diameter / 2;
-		var (left, top, right, bottom) = FanLayout.Bounds(placed, radius + 24);
+		var (left, top, right, bottom) = FanLayout.Bounds(placed, 44);
 		var contentW = right - left + 40;
 		var contentH = bottom - top + 40;
 		var width = Math.Max(contentW, fanScroll.ActualWidth - 4);
@@ -299,11 +328,22 @@ public sealed partial class DatabasePanel {
 		var inFan = new HashSet<string>(placed.Select(placement => placement.Table), StringComparer.OrdinalIgnoreCase);
 		var drawn = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+		// Every bubble (for the labels to keep clear of), and the labels placed so far.
+		var circles = placed.Select(placement => (at[placement.Table], placement.Radius)).ToList();
+		var taken = new List<LabelBox>();
+
 		// Lines first (so the bubbles cover their ends): each parent to each child.
 		foreach (var placement in placed.Where(placement => placement.Parent is not null)) {
 			var parent = placement.Parent!;
+
+			// A sub bubble hangs from its bubble on a thin plain line (no reference, so no arrow or name).
+			if (subs.ContainsKey(placement.Table)) {
+				SubEdge(at[parent], at[placement.Table]);
+				continue;
+			}
+
 			var references = Between(parent, placement.Table);
-			Edge(parent, at[parent], placement.Table, at[placement.Table], radius, references, dashed: references.Count == 0, label: true);
+			Edge(parent, at[parent], placement.Table, at[placement.Table], radius, references, dashed: references.Count == 0, label: true, circles: circles, taken: taken);
 			drawn.Add(Key(parent, placement.Table));
 		}
 
@@ -315,19 +355,21 @@ public sealed partial class DatabasePanel {
 		}
 
 		foreach (var placement in placed) {
-			Bubble(placement, at[placement.Table], diameter, root: placement.Parent is null);
+			if (subs.TryGetValue(placement.Table, out var sub)) {
+				SubBubble(sub, at[placement.Table], SubDiameter(sub.Kind, unit));
+			}
+			else {
+				Bubble(placement, at[placement.Table], diameter, root: placement.Parent is null);
+			}
 		}
 
-		var root = fan[0].Table;
-		fanNote.Text = $"Root: {root}. {placed.Count} of {info.Tables.Count} tables shown. A line is a reference (the arrow ends at the table that's pointed at; the name is the column that points); dashed ones are other references between tables in the fan. "
-			+ "Click a bubble to pick its table, double-click to open it, right-click for more; the + on top makes a new table linked to that bubble (right-click the + to add one that exists already).";
 	}
 
 	private static string Key(string a, string b) => string.Compare(a, b, StringComparison.OrdinalIgnoreCase) < 0 ? $"{a}|{b}" : $"{b}|{a}";
 
 	// A line from one bubble's middle to another's, with an arrow for each reference (ending at the
 	// table that is pointed at) and, on request, the columns' names halfway.
-	private void Edge(string nameA, Vector2 from, string nameB, Vector2 to, float radius, List<RelationInfo> references, bool dashed, bool label) {
+	private void Edge(string nameA, Vector2 from, string nameB, Vector2 to, float radius, List<RelationInfo> references, bool dashed, bool label, IReadOnlyList<(Vector2 Centre, float Radius)>? circles = null, List<LabelBox>? taken = null) {
 		var theme = Host.Theme;
 		var line = new Line { X1 = from.X, Y1 = from.Y, X2 = to.X, Y2 = to.Y, Stroke = theme.Muted, StrokeThickness = dashed ? 1.25 : 2, Opacity = dashed ? 0.7 : 0.9 };
 
@@ -364,30 +406,45 @@ public sealed partial class DatabasePanel {
 		}
 
 		var text = references.Count == 0 ? "no reference" : string.Join(", ", references.Select(relation => relation.Column));
-		var middle = (from + to) / 2;
 
-		var tag = new Border {
-			Background = theme.Surface,
-			Padding = new Thickness(4, 1, 4, 1),
-			CornerRadius = new CornerRadius(3),
-			Child = new TextBlock { Text = text, FontSize = 10, Foreground = theme.Muted, FontStyle = references.Count == 0 ? Windows.UI.Text.FontStyle.Italic : Windows.UI.Text.FontStyle.Normal }
+		// The text stands off the line on an underline of its own, joined to the line by a 45 degree leader (FanLabels).
+		var ink = LabelBrush();
+
+		var words = new TextBlock {
+			Text = text,
+			FontSize = 11,
+			FontWeight = FontWeights.SemiBold,
+			Foreground = ink,
+			Padding = new Thickness(2, 0, 2, 1),
+			FontStyle = references.Count == 0 ? Windows.UI.Text.FontStyle.Italic : Windows.UI.Text.FontStyle.Normal
 		};
 
-		Canvas.SetLeft(tag, middle.X - (text.Length * 5.6 + 10) / 2);
-		Canvas.SetTop(tag, middle.Y - 9);
-		fanCanvas.Children.Add(tag);
+		words.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+		var size = new Vector2(words.DesiredSize.Width > 1 ? (float)words.DesiredSize.Width : text.Length * 6.5f + 4, words.DesiredSize.Height > 1 ? (float)words.DesiredSize.Height : 15f);
+		var place = FanLabels.Place(from, to, radius, radius, size, circles ?? [], taken ?? []);
+
+		fanCanvas.Children.Add(new Line { X1 = place.Anchor.X, Y1 = place.Anchor.Y, X2 = place.Elbow.X, Y2 = place.Elbow.Y, Stroke = ink, StrokeThickness = 1.5 });
+		fanCanvas.Children.Add(new Line { X1 = place.Elbow.X, Y1 = place.Elbow.Y, X2 = place.End.X, Y2 = place.End.Y, Stroke = ink, StrokeThickness = 1.5 });
+		Canvas.SetLeft(words, place.Text.X);
+		Canvas.SetTop(words, place.Text.Y);
+		fanCanvas.Children.Add(words);
+	}
+
+	// The colour of the words on the lines: stands out from the bubbles' own text and the muted lines, light or dark.
+	private SolidColorBrush LabelBrush() {
+		return new SolidColorBrush(Host.Theme.IsDark ? Windows.UI.Color.FromArgb(255, 255, 214, 102) : Windows.UI.Color.FromArgb(255, 150, 70, 0));
 	}
 
 	private void Bubble(FanPlacement placement, Vector2 centre, float diameter, bool root) {
 		var theme = Host.Theme;
 		var table = info?.Table(placement.Table);
-		var selected = placement.Table.Equals(currentTable, StringComparison.OrdinalIgnoreCase);
+		var (stroke, thickness) = BubbleRing(placement.Table, root);
 		var face = new Ellipse {
 			Width = diameter,
 			Height = diameter,
 			Fill = theme.Surface,
-			Stroke = selected || root ? theme.Accent : theme.Muted,
-			StrokeThickness = root ? 3.5 : selected ? 3 : 1.5
+			Stroke = stroke,
+			StrokeThickness = thickness
 		};
 
 		fanBubbles[placement.Table] = face;
@@ -424,10 +481,7 @@ public sealed partial class DatabasePanel {
 		var tableName = placement.Table;
 
 		// One tap picks the table (in place: a re-draw would lose the second tap of a double-click).
-		bubble.Tapped += (_, _) => {
-			PickTable(tableName);
-			Highlight();
-		};
+		bubble.Tapped += (_, _) => PickBubble(tableName);
 
 		bubble.DoubleTapped += (_, e) => {
 			e.Handled = true;
@@ -465,6 +519,39 @@ public sealed partial class DatabasePanel {
 			e.Handled = true;
 			AddMenu(tableName).ShowAt(plus);
 		};
+
+		// The +/- under it: opens the bubble out (its connected tables, its sub graphs) or shrinks it back.
+		if (TableToggle(tableName) is { } toggle) {
+			AddToggle(centre, diameter, toggle.Glyph, toggle.Text, toggle.Click);
+		}
+	}
+
+	// A bubble was clicked. Selected (the Table view's toggle): its table becomes the one the tabs show, and the tabs that
+	// show a table are read again at once (the bubbles stay as they are: a redraw would lose the second tap of a
+	// double-click). Active: the bubble is only marked, and the tabs stay on the Table box's table.
+	private void PickBubble(string name) {
+		if (state.FollowSelected) {
+			graphPick = null;
+
+			if (!name.Equals(currentTable, StringComparison.OrdinalIgnoreCase)) {
+				PickTable(name);
+				Do(() => ShowTabContentAsync(["table", "graphics", "references"]), "Showing the table");
+			}
+		}
+		else {
+			graphPick = name;
+		}
+
+		Highlight();
+	}
+
+	// The ring round a bubble: the root's is the heaviest; the marked bubble (the one clicked, or else the table the tabs
+	// show) is accent; on Active the Table box's table keeps a thinner accent ring while another bubble is marked.
+	private (Brush Stroke, double Thickness) BubbleRing(string name, bool root) {
+		var theme = Host.Theme;
+		var marked = name.Equals(graphPick ?? currentTable, StringComparison.OrdinalIgnoreCase);
+		var shown = name.Equals(currentTable, StringComparison.OrdinalIgnoreCase);
+		return (marked || shown || root ? theme.Accent : theme.Muted, root ? 3.5 : marked ? 3 : shown ? 2 : 1.5);
 	}
 
 	// Makes a table the one the tabs show, without redrawing anything.
@@ -490,10 +577,9 @@ public sealed partial class DatabasePanel {
 		var root = Fan().FirstOrDefault()?.Table;
 
 		foreach (var (name, face) in fanBubbles) {
-			var isRoot = name.Equals(root, StringComparison.OrdinalIgnoreCase);
-			var selected = name.Equals(currentTable, StringComparison.OrdinalIgnoreCase);
-			face.Stroke = selected || isRoot ? Host.Theme.Accent : Host.Theme.Muted;
-			face.StrokeThickness = isRoot ? 3.5 : selected ? 3 : 1.5;
+			var (stroke, thickness) = BubbleRing(name, name.Equals(root, StringComparison.OrdinalIgnoreCase));
+			face.Stroke = stroke;
+			face.StrokeThickness = thickness;
 		}
 	}
 
@@ -531,6 +617,11 @@ public sealed partial class DatabasePanel {
 		menu.Items.Add(MenuItem("New table linked to it…", () => Do(() => DesignTableAsync(null, table), "Adding the table")));
 		menu.Items.Add(new MenuFlyoutSeparator());
 		menu.Items.Add(MenuItem("Open table", () => Do(() => OpenRowAsync(table, null), "Opening the table")));
+
+		if (TableToggle(table) is { } toggle) {
+			menu.Items.Add(MenuItem(toggle.Glyph == "+" ? "Expand" : "Shrink", toggle.Click));
+		}
+
 		menu.Items.Add(MenuItem("Make root", () => {
 			ResetFan(table);
 			RenderFan();

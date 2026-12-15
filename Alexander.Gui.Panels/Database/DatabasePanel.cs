@@ -11,10 +11,15 @@ namespace Alexander.Gui.Panels.Database;
 // Shell) and changes it through its "db.*" named calls - nothing of the data lives here, so a
 // panel reload or a Shell restart loses nothing: the file is the truth and every change is
 // saved the moment it's made.
-//   * Top row: New / Open / Save / Save as, + Table / Columns / Drop table, + Row / Edit row /
-//     Delete row, reload. The Table box says which table the tabs show.
+//   * The tabs (Table, Search, Graphics, References, Visualizer) are on top, in groups the user can rearrange:
+//     drag a tab along its strip to reorder it, onto another group's strip to move it, onto the edge of a
+//     group to split the panel, so two or more tabs show at once (Shared\MiniDock.cs - it stays inside this
+//     panel; right-click a strip to put them back together). The layout is kept in the state (DatabaseState.Dock).
+//   * Top row, under the first group's strip: New / Open / Save / Save as, + Table / Columns / Drop table,
+//     + Row / Edit row / Delete row, reload. The Table box says which table the tabs show.
 //   * Table: the rows, each one selectable (Ctrl / Shift for several); double-click a cell to
-//     change it. Search: words across every table (scored, Elasticsearch-style) or SQL.
+//     change it; its Active / Selected toggle says whether a bubble clicked in the Visualizer changes the table
+//     it shows (DatabaseState.FollowSelected). Search: words across every table (scored, Elasticsearch-style) or SQL.
 //     Graphics: bar, pie, line, histogram and scatter charts of a table. References: which
 //     columns point at which tables, and what the selected row is joined to. Visualizer: the
 //     tables as bubbles fanned round a root (FanLayout, which uses RadialLayout).
@@ -31,7 +36,9 @@ public sealed partial class DatabasePanel : PanelLogic {
 	private string? file;
 	private string? currentTable;
 	private string? pickedFolder;   // the folder picked in Storage (SharedKeys.ExplorerFolder)
-	private string tab = "table";
+	private MiniDock? dock;
+	private PanelTheme? dockTheme;
+	private HashSet<string> shownTabs = [];
 	private bool updatingBox;
 	private bool retryOpen;
 	private PanelStyle style = new();
@@ -53,11 +60,7 @@ public sealed partial class DatabasePanel : PanelLogic {
 	private ComboBox tableBox = null!;
 	private TextBlock statusText = null!;
 	private StackPanel emptyPage = null!;
-	private Border tabTable = null!;
-	private Border tabSearch = null!;
-	private Border tabGraphics = null!;
-	private Border tabReferences = null!;
-	private Border tabVisualizer = null!;
+	private TextBlock emptyText = null!;
 	private FrameworkElement tablePage = null!;
 	private FrameworkElement searchPage = null!;
 	private FrameworkElement graphicsPage = null!;
@@ -77,18 +80,18 @@ public sealed partial class DatabasePanel : PanelLogic {
 		if (key == "pageSize") {
 			rowOffset = 0;
 
-			if (tab == "table" && info?.Exists == true) {
+			if (IsShown("table") && info?.Exists == true) {
 				Do(LoadRowsAsync, "Showing the rows");
 			}
 		}
-		else if (key == "stagger" && tab == "visualizer") {
+		else if (key == "stagger" && IsShown("visualizer")) {
 			RenderFan();
 		}
 	}
 
 	public override bool CanRefresh => true;
 
-	public override Task RefreshAsync(CancellationToken cancellationToken) => RefreshInfoAsync();
+	public override Task RefreshAsync(CancellationToken cancellationToken) => RefreshDatabaseAsync();
 
 	// --- starting up ------------------------------------------------------------------------
 
@@ -112,11 +115,7 @@ public sealed partial class DatabasePanel : PanelLogic {
 		tableBox = Part<ComboBox>("TableBox");
 		statusText = Part<TextBlock>("StatusText");
 		emptyPage = Part<StackPanel>("EmptyPage");
-		tabTable = Part<Border>("TabTable");
-		tabSearch = Part<Border>("TabSearch");
-		tabGraphics = Part<Border>("TabGraphics");
-		tabReferences = Part<Border>("TabReferences");
-		tabVisualizer = Part<Border>("TabVisualizer");
+		emptyText = Part<TextBlock>("EmptyText");
 		tablePage = Part<FrameworkElement>("TablePage");
 		searchPage = Part<FrameworkElement>("SearchPage");
 		graphicsPage = Part<FrameworkElement>("GraphicsPage");
@@ -129,7 +128,7 @@ public sealed partial class DatabasePanel : PanelLogic {
 		openDb.Click += (_, _) => ShowOpenMenu(openDb);
 		saveDb.Click += (_, _) => Do(SaveAsync, "Saving");
 		saveDbAs.Click += (_, _) => Do(SaveAsAsync, "Saving a copy");
-		reloadDb.Click += (_, _) => Do(RefreshInfoAsync, "Reading the database");
+		reloadDb.Click += (_, _) => Do(RefreshDatabaseAsync, "Reading the database");
 		addTable.Click += (_, _) => Do(() => DesignTableAsync(null), "Adding the table");
 		editColumns.Click += (_, _) => Do(() => DesignTableAsync(CurrentTable), "Changing the table");
 		dropTable.Click += (_, _) => Do(DropTableAsync, "Dropping the table");
@@ -148,17 +147,14 @@ public sealed partial class DatabasePanel : PanelLogic {
 			}
 		};
 
-		tabTable.Tapped += (_, _) => ShowTab("table");
-		tabSearch.Tapped += (_, _) => ShowTab("search");
-		tabGraphics.Tapped += (_, _) => ShowTab("graphics");
-		tabReferences.Tapped += (_, _) => ShowTab("references");
-		tabVisualizer.Tapped += (_, _) => ShowTab("visualizer");
-
 		AttachTable();
 		AttachSearch();
 		AttachGraphics();
 		AttachReferences();
 		AttachVisualizer();
+
+		// The tabs, last: this moves the pages (and the Header) out of where the XAML has them, into the dock.
+		AttachDock();
 
 		Host.ThemeChanged += ApplyTheme;
 		Host.Changed += OnHostChanged;
@@ -168,35 +164,57 @@ public sealed partial class DatabasePanel : PanelLogic {
 			if (key == SharedKeys.ExplorerFolder && !disposed) {
 				OnStorageFolder();
 			}
+			else if (key == PanelKeys.OpenDatabase) {
+				OnOpenRequest();
+			}
 		};
 
 		pickedFolder = Host.Shared.Read<string>(SharedKeys.ExplorerFolder) is { Length: > 0 } picked ? picked : null;
 
-		tab = TabNames.Contains(state.Tab) ? state.Tab! : "table";
 		currentTable = state.Table;
 		ApplyTheme();
-		ShowTab(tab, load: false);
+		ApplyPageVisibility();
 		UpdateButtons();
 
-		Do(() => OpenFileAsync(DatabaseInFolder(pickedFolder) ?? state.File), "Opening the database");
+		// Opened just now to show a database picked in Folders (it wasn't there to be told): that one.
+		if (DatabaseRequest.Read(Host, freshOnly: true) is { } asked) {
+			Do(() => OpenRequestAsync(asked), "Opening the database");
+		}
+		else {
+			Do(() => OpenFileAsync(DatabaseInFolder(pickedFolder) ?? state.File), "Opening the database");
+		}
 	}
 
 	// A Shell becoming ready is what the first open may have been waiting for.
 	private void OnHostChanged() {
 		if (retryOpen && Host.CommandWindows.Any(window => window.IsReady)) {
 			retryOpen = false;
-			Do(() => OpenFileAsync(DatabaseInFolder(pickedFolder) ?? state.File), "Opening the database");
+
+			if (pendingRequest is { } request) {
+				Do(() => OpenRequestAsync(request), "Opening the database");
+			}
+			else {
+				Do(() => OpenFileAsync(DatabaseInFolder(pickedFolder) ?? state.File), "Opening the database");
+			}
 		}
 	}
 
 	private void ApplyTheme() {
 		var theme = Host.Theme;
 		style = Host.Style<PanelStyle>();
-		root.Padding = new Thickness(style.PanelPadding + 2);
-		root.RowSpacing = style.Spacing + 2;
+		var padding = style.PanelPadding + 2;
+		root.Padding = new Thickness(0);
+		root.RowSpacing = 0;
+		statusText.Margin = new Thickness(padding, 2, padding, padding);
 		PanelKit.ApplyToControls(controls.Concat(AllPageControls()), style);
 		statusText.Foreground = theme.Muted;
-		StyleTabs();
+		dock?.Spacing(padding, style.Spacing + 2);
+
+		if (dock is not null && dockTheme != theme) {
+			dockTheme = theme;
+			dock.Restyle(theme);
+		}
+
 		StyleTable();
 		StyleSearch();
 		StyleGraphics();
@@ -254,6 +272,7 @@ public sealed partial class DatabasePanel : PanelLogic {
 		}
 
 		pickedFolder = folder;
+		requestedFile = null;
 
 		if (DatabaseInFolder(folder) is { } database) {
 			if (file is null || !PanelKit.SamePath(database, file, Host.PathComparison)) {
@@ -374,8 +393,9 @@ public sealed partial class DatabasePanel : PanelLogic {
 
 		if (open) {
 			var name = info!.Name.Length > 0 ? info.Name : Path.GetFileNameWithoutExtension(info.File);
-			var elsewhere = pickedFolder is not null && !IsInPickedFolder(info.File) ? $"   (Storage folder {PanelKit.DisplayName(pickedFolder)} has no database)" : "";
-			dbTitle.Text = $"{name}  ·  {PanelKit.DisplayName(info.File)}  ·  {info.Tables.Count} tables, {rows:N0} rows{elsewhere}";
+			var elsewhere = pickedFolder is not null && !IsInPickedFolder(info.File) && !IsRequested(info.File) ? $"   (Storage folder {PanelKit.DisplayName(pickedFolder)} has no database)" : "";
+			var rebuilt = info.Kind is not null ? "   (made from the app's state: ⟳ rebuilds it, edits aren't kept)" : "";
+			dbTitle.Text = $"{name}  ·  {PanelKit.DisplayName(info.File)}  ·  {info.Tables.Count} tables, {rows:N0} rows{elsewhere}{rebuilt}";
 		}
 		else {
 			dbTitle.Text = info is null ? "Opening…" : "No database open";
@@ -389,7 +409,7 @@ public sealed partial class DatabasePanel : PanelLogic {
 				? $"There's no database in {pickedFolder} (the folder picked in Storage). "
 				: $"There's no database yet (they're kept as .adb files, in {info.Folder} unless you say where). ";
 
-			Part<TextBlock>("EmptyText").Text = where + "Start a new one there, open another, or try the sample shop (Suppliers, Products, Customers, Orders, OrderItems - linked, so every tab has something to show).";
+			emptyText.Text = where +"Start a new one there, open another, or try the sample shop (Suppliers, Products, Customers, Orders, OrderItems - linked, so every tab has something to show).";
 		}
 
 		updatingBox = true;
@@ -404,19 +424,23 @@ public sealed partial class DatabasePanel : PanelLogic {
 	private void UpdateButtons() {
 		var open = info?.Exists == true;
 		var hasTable = open && CurrentTable is not null;
-		saveDb.IsEnabled = open;
+
+		// A database made from the application's state is looked at, not changed: it is written over by the next rebuild.
+		var editable = open && info?.Kind is null;
+		saveDb.IsEnabled = editable;
 		saveDbAs.IsEnabled = open;
-		addTable.IsEnabled = open;
-		editColumns.IsEnabled = hasTable;
-		dropTable.IsEnabled = hasTable;
-		addRow.IsEnabled = hasTable;
-		editRow.IsEnabled = hasTable && selectedIds.Count > 0;
-		deleteRow.IsEnabled = hasTable && selectedIds.Count > 0;
+		addTable.IsEnabled = editable;
+		editColumns.IsEnabled = hasTable && editable;
+		dropTable.IsEnabled = hasTable && editable;
+		addRow.IsEnabled = hasTable && editable;
+		editRow.IsEnabled = hasTable && editable && selectedIds.Count > 0;
+		deleteRow.IsEnabled = hasTable && editable && selectedIds.Count > 0;
 		tableBox.IsEnabled = open;
 	}
 
 	private async Task SelectTableAsync(string name) {
 		currentTable = name;
+		graphPick = null;
 		state.Table = name;
 		rowOffset = 0;
 		sortColumn = null;
@@ -429,65 +453,119 @@ public sealed partial class DatabasePanel : PanelLogic {
 
 	// --- tabs ------------------------------------------------------------------------------------------
 
-	private void ShowTab(string name, bool load = true) {
-		tab = name;
-		state.Tab = name;
-		Save();
-		StyleTabs();
-		ApplyPageVisibility();
+	// The tabs are a MiniDock (Shared\MiniDock.cs): groups of tabs the user can rearrange, each showing one tab, so
+	// several tabs can show at once. Each page is built once (the XAML names them) and the dock moves it
+	// into the group that holds its tab. The dock is made last in OnAttached because it moves them.
+	private void AttachDock() {
+		var dockArea = Part<Grid>("DockArea");
+		var made = new MiniDock(Host.Theme, [
+			new MiniTab("table", "Table", tablePage),
+			new MiniTab("search", "Search", searchPage),
+			new MiniTab("graphics", "Graphics", graphicsPage),
+			new MiniTab("references", "References", referencesPage),
+			new MiniTab("visualizer", "Visualizer", visualizerPage)
+		], Part<FrameworkElement>("Header"));
 
-		if (load) {
-			Do(ShowTabContentAsync, "Showing the tab");
+		dockTheme = Host.Theme;
+		made.Layout = state.Dock ?? "";
+
+		// Kept from before the tabs were a dock: just the tab that was open.
+		if (state.Dock is null && state.Tab is { } opened && TabNames.Contains(opened)) {
+			made.Select(opened, raise: false);
 		}
+
+		dockArea.Children.Insert(0, made);
+
+		made.Changed += OnDockChanged;
+		made.Resized += () => {
+			state.Dock = made.Layout;
+			Save();
+		};
+
+		dock = made;
+		shownTabs = [.. made.Shown];
 	}
 
-	private void ApplyPageVisibility() {
-		var open = info?.Exists == true;
-		tablePage.Visibility = open && tab == "table" ? Visibility.Visible : Visibility.Collapsed;
-		searchPage.Visibility = open && tab == "search" ? Visibility.Visible : Visibility.Collapsed;
-		graphicsPage.Visibility = open && tab == "graphics" ? Visibility.Visible : Visibility.Collapsed;
-		referencesPage.Visibility = open && tab == "references" ? Visibility.Visible : Visibility.Collapsed;
-		visualizerPage.Visibility = open && tab == "visualizer" ? Visibility.Visible : Visibility.Collapsed;
-	}
+	// Whether a tab is open in its group now (a tab in a group behind another one is not).
+	private bool IsShown(string name) => dock?.IsShown(name) == true;
 
-	// Like the dock's tabs: the open one has the panel colour and an accent underline.
-	private void StyleTabs() {
-		var theme = Host.Theme;
-
-		foreach (var (border, name) in new[] { (tabTable, "table"), (tabSearch, "search"), (tabGraphics, "graphics"), (tabReferences, "references"), (tabVisualizer, "visualizer") }) {
-			var open = tab == name;
-			border.Background = open ? theme.Background : theme.Surface;
-			border.BorderBrush = open ? theme.Accent : theme.Transparent;
-		}
-	}
-
-	// What the open tab shows, read fresh.
-	private async Task ShowTabContentAsync() {
-		if (info?.Exists != true) {
+	// The user picked a tab, or moved one: keep the layout, and show what just came into view (the tabs that
+	// were showing already keep what they have: they only moved, and redraw themselves when their size changes).
+	private void OnDockChanged() {
+		if (dock is null) {
 			return;
 		}
 
-		switch (tab) {
-			case "table":
-				await LoadRowsAsync();
-				break;
+		state.Dock = dock.Layout;
+		Save();
+		ApplyPageVisibility();
 
-			case "search":
-				RefreshSearchControls();
-				break;
+		var now = dock.Shown.ToHashSet();
+		var fresh = now.Where(name => !shownTabs.Contains(name)).ToList();
+		shownTabs = now;
 
-			case "graphics":
-				RefreshChartControls();
-				await DrawChartAsync();
-				break;
+		if (fresh.Count > 0) {
+			Do(() => ShowTabContentAsync(fresh), "Showing the tab");
+		}
+	}
 
-			case "references":
-				await RenderReferencesAsync();
-				break;
+	// Shows a tab from the panel's own code (a link, a bubble, a search hit): in whichever group holds it.
+	private void ShowTab(string name, bool load = true) {
+		if (dock is null) {
+			return;
+		}
 
-			case "visualizer":
-				RenderFan();
-				break;
+		dock.Select(name, raise: false);
+		state.Dock = dock.Layout;
+		Save();
+		shownTabs = [.. dock.Shown];
+		ApplyPageVisibility();
+
+		if (load) {
+			Do(() => ShowTabContentAsync([name]), "Showing the tab");
+		}
+	}
+
+	// No database open: no page shows (the empty page does).
+	private void ApplyPageVisibility() {
+		if (dock is not null) {
+			dock.PagesVisible = info?.Exists == true;
+		}
+	}
+
+	// What the tabs that are open show, read fresh (only: just those of them).
+	private async Task ShowTabContentAsync(IReadOnlyCollection<string>? only = null) {
+		if (info?.Exists != true || dock is null) {
+			return;
+		}
+
+		foreach (var name in dock.Shown) {
+			if (only is not null && !only.Contains(name)) {
+				continue;
+			}
+
+			switch (name) {
+				case "table":
+					await LoadRowsAsync();
+					break;
+
+				case "search":
+					RefreshSearchControls();
+					break;
+
+				case "graphics":
+					RefreshChartControls();
+					await DrawChartAsync();
+					break;
+
+				case "references":
+					await RenderReferencesAsync();
+					break;
+
+				case "visualizer":
+					RenderFan();
+					break;
+			}
 		}
 	}
 
@@ -501,6 +579,7 @@ public sealed partial class DatabasePanel : PanelLogic {
 		}
 
 		currentTable = table;
+		graphPick = null;
 		state.Table = table;
 		focusId = id;
 		rowFilterText = "";

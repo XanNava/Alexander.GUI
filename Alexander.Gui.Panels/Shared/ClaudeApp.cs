@@ -102,7 +102,7 @@ internal static class ClaudeApp {
 		var attached = files?.Where(File.Exists).Distinct(StringComparer.OrdinalIgnoreCase).ToList() ?? [];
 
 		if (Driver is { } driver) {
-			return await driver(text, attached, token);
+			return Remember(await driver(text, attached, token));
 		}
 
 		var request = new JsonObject {
@@ -118,7 +118,60 @@ internal static class ClaudeApp {
 			throw new InvalidOperationException("It was sent to the Claude app, but its reply couldn't be read from the window.");
 		}
 
-		return new ClaudeAppReply(reply, Text(answer, "all"), answer["timedOut"] is JsonValue late && late.TryGetValue<bool>(out var ranOut) && ranOut);
+		return Remember(new ClaudeAppReply(reply, Text(answer, "all"), answer["timedOut"] is JsonValue late && late.TryGetValue<bool>(out var ranOut) && ranOut));
+	}
+
+	// The reply of the last send (any step, TL;DR or plan request): the next one is compared with it
+	// (WhyNotAnAnswer), since a reader that took the wrong message gives the same text twice.
+	public static string LastReply { get; private set; } = "";
+
+	private static ClaudeAppReply Remember(ClaudeAppReply reply) {
+		LastReply = reply.Reply;
+		return reply;
+	}
+
+	// The sentence BlockNote starts with: it is in every message sent through the window, so a reply that
+	// holds it is our own message read back.
+	private const string OwnMessageMark = "This message came through the Claude app's window";
+
+	private static string Squash(string text) => Regex.Replace(text, @"\s+", " ").Trim();
+
+	// Why a reply read from the window can't be Claude's answer to what was just sent - or null when it
+	// can. It used to count as an answer whatever it was, and a step "finished" having done nothing:
+	//   * empty;
+	//   * our own message read back (Claude hadn't started, or the reader took the last message that
+	//     was ours): it holds the BlockNote sentence, or nearly every line of it is a line of what was sent;
+	//   * the same reply the window gave to the send before (earlier).
+	internal static string? WhyNotAnAnswer(string sent, string reply, string earlier) {
+		var text = Squash(reply);
+
+		if (text.Length == 0) {
+			return "Claude's window gave back an empty reply.";
+		}
+
+		if (text.Contains(OwnMessageMark, StringComparison.Ordinal)) {
+			return "what came back from Claude's window was Alexander's own message, not an answer (Claude hadn't answered yet, or the wrong message was read).";
+		}
+
+		var mine = Squash(sent);
+		var lines = reply.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n').Select(Squash).Where(line => line.Length >= 12).ToList();
+
+		// Most of its lines are lines of what was sent (all of them, when there are only a few).
+		var copied = lines.Count(line => mine.Contains(line, StringComparison.Ordinal));
+
+		if (lines.Count >= 4 && copied >= lines.Count * 0.85 || lines.Count >= 2 && copied == lines.Count && lines.Sum(line => line.Length) >= 60) {
+			return "what came back from Claude's window is made of lines of Alexander's own message, not an answer.";
+		}
+
+		if (lines.Count < 4 && text.Length >= 40 && mine.Contains(text, StringComparison.Ordinal)) {
+			return "what came back from Claude's window is a piece of Alexander's own message, not an answer.";
+		}
+
+		if (earlier.Length >= 80 && string.Equals(Squash(earlier), text, StringComparison.Ordinal)) {
+			return "Claude's window gave back the same reply as the send before, not a new one.";
+		}
+
+		return null;
 	}
 
 	// The chat showing in the Claude window, without sending anything.
@@ -130,17 +183,20 @@ internal static class ClaudeApp {
 	// Added to a worker step sent this way: how to write its two blocks so
 	// they survive being read back as plain text.
 	public const string BlockNote =
-		"\n\n(This message came through the Claude app's window, and your reply is read back as plain text: ``` fences get lost. " +
-		"So write those two blocks like this instead - each marker on a line of its own, the items as a bullet list between them:\n\n" +
+		"\n\n(" + OwnMessageMark + ", and your reply is read back as plain text: ``` fences get lost. " +
+		"So write those blocks like this instead - each marker on a line of its own, the items as a bullet list between them:\n\n" +
 		"TODO-BLOCK\n\n- one step per item\n\nEND-TODO-BLOCK\n\n" +
-		"QUESTIONS-BLOCK\n\n- one question per item\n\nEND-QUESTIONS-BLOCK)";
+		"QUESTIONS-BLOCK\n\n- one question per item\n\nEND-QUESTIONS-BLOCK\n\n" +
+		"DOWNLOAD-BLOCK\n\n- name | https://the-full-address\n\nEND-DOWNLOAD-BLOCK\n\n" +
+		"The download block is for files the user has to get for themselves (you can't download for them): one item each - a name, a bar, then the real address in plain text, never a Markdown link. " +
+		"Leave out any block you don't need.)";
 
-	// TODO-BLOCK ... END-TODO-BLOCK (and QUESTIONS) as ```todo / ```questions blocks.
+	// TODO-BLOCK ... END-TODO-BLOCK (and QUESTIONS, DOWNLOAD) as ```todo / ```questions / ```downloads blocks.
 	public static string WithFences(string reply) {
 		return Regex.Replace(
 			reply.Replace("\r\n", "\n", StringComparison.Ordinal),
-			@"^[ \t]*(?<kind>TODO|QUESTIONS)-BLOCK[ \t]*\n(?<body>.*?)^[ \t]*END-\k<kind>-BLOCK[ \t]*$",
-			match => $"```{match.Groups["kind"].Value.ToLowerInvariant()}\n{match.Groups["body"].Value.Trim('\n')}\n```",
+			@"^[ \t]*(?<kind>TODO|QUESTIONS|DOWNLOAD)-BLOCK[ \t]*\n(?<body>.*?)^[ \t]*END-\k<kind>-BLOCK[ \t]*$",
+			match => $"```{(match.Groups["kind"].Value.Equals("DOWNLOAD", StringComparison.OrdinalIgnoreCase) ? "downloads" : match.Groups["kind"].Value.ToLowerInvariant())}\n{match.Groups["body"].Value.Trim('\n')}\n```",
 			RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.IgnoreCase);
 	}
 

@@ -57,6 +57,8 @@
                   ToolTipService.ToolTip="A new version: every AI step starts a new conversation and every output is put away (kept in the other versions); its sub-workers get a new version too" />
           <Button x:Name="ForkWorkerVersion" Content="Fork" Height="30" MinHeight="0" Padding="8,0"
                   ToolTipService.ToolTip="A new version that starts as a copy of this one - every step's conversation and output, and each sub-worker forked too" />
+          <Button x:Name="WorkerUsers" Content="Users" Height="30" MinHeight="0" Padding="8,0"
+                  ToolTipService.ToolTip="Who sees this worker on the web app: tick the users. Its sub-workers are shown to them too" />
           <Button x:Name="UnsafeMode" Content="Permissions" Height="30" MinHeight="0" Padding="8,0"
                   ToolTipService.ToolTip="What this worker's AI steps may do to existing files. Click to set each one" />
           <Button x:Name="Run" Content="Run" Height="30" MinHeight="0" Padding="12,0" ToolTipService.ToolTip="Run every command, in order" />

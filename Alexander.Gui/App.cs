@@ -171,6 +171,19 @@ internal static class BuildDefaults {
 
 	public static string? PanelsProject => Metadata("AlexanderPanelsProject");
 
+	// The tab bar's project; beside the panels one when this build didn't bake it in.
+	public static string? ChromeProject {
+		get {
+			if (Metadata("AlexanderChromeProject") is { } baked) {
+				return baked;
+			}
+
+			return PanelsProject is { } panels && Path.GetDirectoryName(panels) is { } folder
+				? Path.GetFullPath(Path.Combine(folder, "..", "Alexander.Gui.Chrome", "Alexander.Gui.Chrome.csproj"))
+				: null;
+		}
+	}
+
 	public static string? GuiProject => Metadata("AlexanderGuiProject");
 
 	private static string? Metadata(string key) {

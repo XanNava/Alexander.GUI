@@ -6,11 +6,16 @@ namespace Alexander.Gui;
 // Edits GuiSettings. Save applies immediately to every open panel (and
 // every Shell, for service views) and writes settings.json.
 internal sealed class SettingsPanel : UserControl, IPanel, IPanelTools {
+	// GuiSettings.TabOverflow "menu" / "rows", as the form shows them.
+	private const string DropDownChoice = "Drop-down list";
+	private const string RowsChoice = "Extra rows";
+
 	private readonly IWorkbench workbench;
 	private readonly ComboBox theme = new() { ItemsSource = new[] { "dark", "light" }, HorizontalAlignment = HorizontalAlignment.Stretch };
 	private readonly ComboBox backdrop = new() { ItemsSource = new[] { "none", "mica", "acrylic", "clear" }, HorizontalAlignment = HorizontalAlignment.Stretch };
 	private readonly ComboBox opacity = new() { ItemsSource = new[] { "100%", "75%", "50%", "30%", "20%", "10%", "7.5%", "5%", "2.5%", "1%", "0%" }, HorizontalAlignment = HorizontalAlignment.Stretch };
 	private readonly ComboBox diffuse = new() { ItemsSource = new[] { "0", "0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1" }, HorizontalAlignment = HorizontalAlignment.Stretch };
+	private readonly ComboBox tabOverflow = new() { ItemsSource = new[] { DropDownChoice, RowsChoice }, HorizontalAlignment = HorizontalAlignment.Stretch };
 	private readonly TextBox fontFamily = new();
 	private readonly TextBox fontSize = new();
 	private readonly TextBox maxOutputLines = new();
@@ -53,6 +58,10 @@ internal sealed class SettingsPanel : UserControl, IPanel, IPanelTools {
 		AddHint(CaptureGuard.Supported
 			? "Off: Alexander's windows are left out of anything that captures the screen (they show as missing or black). Applies as soon as it's saved."
 			: "This operating system can't keep a window out of screen captures, so Alexander can always be captured here.");
+
+		AddRow("Tabs that don't fit", tabOverflow);
+		AddHint("Drop-down list: the tabs scroll, and a button at the end of the tab bar lists every tab. Extra rows: they wrap onto more rows; " +
+			"while a tab group is open, the rows under its own are hidden so its tabs come right after it (the button then lists the hidden ones).");
 
 		AddHeading("Shell");
 		AddRow("Shell", shellPath);
@@ -241,6 +250,7 @@ internal sealed class SettingsPanel : UserControl, IPanel, IPanelTools {
 		loading = true;
 		theme.SelectedItem = settings.Theme;
 		backdrop.SelectedItem = settings.Backdrop;
+		tabOverflow.SelectedItem = settings.TabOverflow == "rows" ? RowsChoice : DropDownChoice;
 		diffuse.SelectedItem = ((string[])diffuse.ItemsSource).MinBy(item => Math.Abs(double.Parse(item, System.Globalization.CultureInfo.InvariantCulture) - settings.Diffuse));
 		opacity.SelectedItem = ((string[])opacity.ItemsSource).MinBy(item => Math.Abs(double.Parse(item.TrimEnd('%'), System.Globalization.CultureInfo.InvariantCulture) - settings.Opacity));
 		fontFamily.Text = settings.FontFamily;
@@ -300,6 +310,7 @@ internal sealed class SettingsPanel : UserControl, IPanel, IPanelTools {
 				StartFolder = folder.Length > 0 ? folder : null,
 				ExplorerCommand = explorerCommand.Text.Trim(),
 				AutoSleepMinutes = workbench.Settings.AutoSleepMinutes,
+				TabOverflow = tabOverflow.SelectedItem as string == RowsChoice ? "rows" : "menu",
 				RestoreLayout = restoreLayout.IsChecked == true,
 				ShowHiddenFolders = showHidden.IsChecked == true,
 				AllowScreenCapture = allowCapture.IsChecked == true,

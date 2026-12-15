@@ -124,6 +124,8 @@ public sealed partial class TextEditorPanel : PanelLogic {
 			}
 		};
 
+		AttachFormat();
+
 		// A document service window: one file each (IPanelHost.OpenDocument), in
 		// the Text editor's group of tabs - the group is the tab strip, so
 		// this panel has none of its own. Without a file (View > Panels) it's
@@ -153,6 +155,7 @@ public sealed partial class TextEditorPanel : PanelLogic {
 	}
 
 	public override void Dispose() {
+		FlushNotes();
 		disposed = true;
 
 		foreach (var file in files) {
@@ -195,6 +198,12 @@ public sealed partial class TextEditorPanel : PanelLogic {
 
 		Watch(opened);
 		files.Add(opened);
+
+		// The notepad button's note opens as a note: the Format view, the caret ready to type.
+		if (liveStack is not null && !opened.Binary && LiveFormat.Applies(full) && LiveFormat.IsNote(full)) {
+			live = true;
+			editing = false;
+		}
 
 		if (activate) {
 			// A log: start at its end, where the latest is.
@@ -353,7 +362,7 @@ public sealed partial class TextEditorPanel : PanelLogic {
 	}
 
 	// Your changes to disk, in the file's own encoding and line endings.
-	private bool Save(OpenFile file) {
+	private bool Save(OpenFile file, bool quiet = false) {
 		if (file.Draft is not { } draft) {
 			return true;
 		}
@@ -365,7 +374,11 @@ public sealed partial class TextEditorPanel : PanelLogic {
 			file.Draft = null;
 			file.ChangedOnDisk = false;
 			file.Size = new FileInfo(file.Path).Length;
-			Host.Report($"Saved {file.Path}", isError: false);
+
+			if (!quiet) {
+				Host.Report($"Saved {file.Path}", isError: false);
+			}
+
 			ShowTabs();
 			return true;
 		}
@@ -521,9 +534,14 @@ public sealed partial class TextEditorPanel : PanelLogic {
 	private void SetEditing(bool on) {
 		// A binary file can't be edited here (saving the ASCII would wreck it).
 		editing = on && active?.Binary != true;
+
+		if (editing) {
+			live = false;   // Edit and Format are two ways to change the text: one at a time
+		}
+
 		ShowActive();
 
-		if (on) {
+		if (editing) {
 			editBox.Focus(FocusState.Programmatic);
 		}
 	}
@@ -535,6 +553,15 @@ public sealed partial class TextEditorPanel : PanelLogic {
 			editing = false;
 		}
 
+		// Format is for text notes that aren't too big; anything else falls back to Read.
+		if (live && (active is null || !CanFormat(active) || !LiveFits(active.Draft ?? active.Text))) {
+			if (active is not null && CanFormat(active)) {
+				Host.Report($"{System.IO.Path.GetFileName(active.Path)} is too big for the Format view - Read and Edit still work.", isError: false);
+			}
+
+			live = false;
+		}
+
 		editToggle.IsChecked = editing;
 		var has = active is not null;
 		emptyText.Visibility = has ? Visibility.Collapsed : Visibility.Visible;
@@ -542,26 +569,56 @@ public sealed partial class TextEditorPanel : PanelLogic {
 		ToolTipService.SetToolTip(filePath, active?.Path);
 		editToggle.IsEnabled = has && active?.Binary != true;
 
+		if (formatToggle is not null) {
+			formatToggle.IsChecked = live;
+			formatToggle.IsEnabled = active is not null && CanFormat(active);
+		}
+
+		if (formatBar is not null) {
+			formatBar.Visibility = live ? Visibility.Visible : Visibility.Collapsed;
+		}
+
 		if (active is null) {
 			viewText.Inlines.Clear();
 			viewText.Text = "";
 			SetBox("");
+			ClearLive();
 			viewScroll.Visibility = Visibility.Collapsed;
 			editScroll.Visibility = Visibility.Collapsed;
+
+			if (liveScroll is not null) {
+				liveScroll.Visibility = Visibility.Collapsed;
+			}
+
 			ShowStatus();
 			return;
 		}
 
 		var text = active.Draft ?? active.Text;
 
-		if (editing) {
+		if (live) {
+			viewScroll.Visibility = Visibility.Collapsed;
+			editScroll.Visibility = Visibility.Collapsed;
+			liveScroll!.Visibility = Visibility.Visible;
+			ShowLive(active);
+		} else if (editing) {
+			ClearLive();
 			SetBox(text);
 			viewScroll.Visibility = Visibility.Collapsed;
 			editScroll.Visibility = Visibility.Visible;
+
+			if (liveScroll is not null) {
+				liveScroll.Visibility = Visibility.Collapsed;
+			}
 		} else {
+			ClearLive();
 			ShowHighlighted(text, active.Size <= MaxHighlighted && !active.Binary);
 			editScroll.Visibility = Visibility.Collapsed;
 			viewScroll.Visibility = Visibility.Visible;
+
+			if (liveScroll is not null) {
+				liveScroll.Visibility = Visibility.Collapsed;
+			}
 		}
 
 		ShowStatus();
@@ -652,7 +709,8 @@ public sealed partial class TextEditorPanel : PanelLogic {
 		status.Text = $"{lines:N0} lines · {encoding} · {endings} · " +
 			(active.Dirty ? "changed - Save or Ctrl+S" : "saved") +
 			(active.ChangedOnDisk ? " · changed on disk too - ⟳ to read it again" : "") +
-			(!editing && active.Size > MaxHighlighted ? " · too big to highlight" : "");
+			(!editing && !live && active.Size > MaxHighlighted ? " · too big to highlight" : "") +
+			(live ? " · Format: click a line to edit it (Read and Edit select across lines)" : "");
 	}
 
 	// One tab per file: its name (● when changed), ✕ to close. The tabs are

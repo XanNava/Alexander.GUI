@@ -25,6 +25,12 @@
       while it runs. Lives in this solution.
     -->
     <AlexanderPanelsProject Condition="'$(AlexanderPanelsProject)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)Alexander.Gui.Panels/Alexander.Gui.Panels.csproj'))</AlexanderPanelsProject>
+
+    <!--
+      The hot-loaded tab bar (the strip of tabs, the group bar, the list of tabs) the GUI watches and
+      rebuilds while it runs. Lives in this solution.
+    -->
+    <AlexanderChromeProject Condition="'$(AlexanderChromeProject)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)Alexander.Gui.Chrome/Alexander.Gui.Chrome.csproj'))</AlexanderChromeProject>
   </PropertyGroup>
 
 </Project>

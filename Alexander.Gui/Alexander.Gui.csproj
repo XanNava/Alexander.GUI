@@ -46,6 +46,22 @@
   </ItemGroup>
 
   <!--
+    The panel command framework (Alexander.Panels.Commands): the GUI loads each panel package's
+    Commands part (Panels/*/Commands) against it, and shares it with the packages' load contexts.
+  -->
+  <ItemGroup>
+    <ProjectReference Include="../Alexander.Panels.Commands/Alexander.Panels.Commands.csproj" />
+  </ItemGroup>
+
+  <!--
+    The hot-loaded tab bar (Alexander.Gui.Chrome): built here too, not referenced, and loaded by the
+    GUI at run time (Gui.HotChrome) - it reloads on save like the panels, without touching them.
+  -->
+  <ItemGroup>
+    <ProjectReference Include="$(AlexanderChromeProject)" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <!--
     Rewrites the compiled panels as they load, so their input hooks go through each panel's pipe
     (Gui.PanelWeaver). Cecil only reads and writes the assembly's metadata and IL.
   -->
@@ -62,6 +78,7 @@
   <ItemGroup>
     <AssemblyMetadata Include="AlexanderShellProject" Value="$(AlexanderShellProject)" />
     <AssemblyMetadata Include="AlexanderPanelsProject" Value="$(AlexanderPanelsProject)" />
+    <AssemblyMetadata Include="AlexanderChromeProject" Value="$(AlexanderChromeProject)" />
     <AssemblyMetadata Include="AlexanderGuiProject" Value="$(MSBuildProjectFullPath)" />
   </ItemGroup>
 

@@ -20,7 +20,10 @@ internal static class GroupLooks {
 	// What each group's code asks for. The workers' table has a faint blue header line (the database table's is the
 	// plain surface colour).
 	private static readonly Dictionary<string, TableTint> Defaults = new(StringComparer.OrdinalIgnoreCase) {
-		["wrk"] = new TableTint { Header = "#303794FF" }
+		["wrk"] = new TableTint { Header = "#303794FF" },
+
+		// The hardware panels (Audio playback / recording): the same table, with a faint green header line.
+		["hardware"] = new TableTint { Header = "#3034C28B" }
 	};
 
 	// The group's tint: its defaults with the user's parts over them.

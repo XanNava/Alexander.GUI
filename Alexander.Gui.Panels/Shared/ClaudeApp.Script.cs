@@ -11,11 +11,14 @@ internal static class ClaudeAppScript {
 #   -Action read   : the open chat's text, and what came after your last message
 #   -Action send   : paste the request's files and text into the prompt box, press
 #                    Enter, wait until Claude has finished, then read its reply
-#                    (the Claude window stays in front)
 # The request is a JSON file {text, files[], timeoutSeconds}; the answer is written
 # to -Result as JSON {ok, error, open, title, busy, canSend, reply, all, timedOut}.
 # Finding things and reading goes through UI Automation (no mouse); sending is real
 # input: the window comes to the front, the prompt box gets the focus, Ctrl+V, Enter.
+# The front is only borrowed for that: right after Enter it goes back to the window that had it,
+# and Claude answers behind it (never minimized: a minimized window isn't drawn, so its chat
+# stops updating). If the chat then shows no sign of life, or the list has to be scrolled to read
+# a long reply, Claude comes forward again - and the front goes back once the reply is read.
 param([string]$Action = 'status', [string]$Request = '', [string]$Result = '')
 
 $ErrorActionPreference = 'Stop'
@@ -28,6 +31,8 @@ public static class AlexanderWindows {
 	[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
 	[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int how);
 	[DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
+	[DllImport("user32.dll")] public static extern bool IsWindow(IntPtr window);
+	[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
 	[DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
 }
 "@
@@ -237,6 +242,10 @@ function Get-After($state, $mine) {
 # there afterwards - a whole page off - someone else scrolled it meanwhile (you,
 # by accident): counted (Moved), and it's put back and looked at again.
 function Go-To($root, $state, $target, $result) {
+	# Scrolling the list only shows the messages it moves to when the window is drawn: a send that has
+	# to read a long reply brings Claude forward for it (read and status never move windows).
+	Bring-Front
+
 	for ($try = 0; $try -lt 4; $try++) {
 		try { $state.Scroll.SetScrollPercent($NoScroll, $target) } catch { return $state }
 		Start-Sleep -Milliseconds 350
@@ -474,6 +483,50 @@ function Show-Window($handle) {
 	return $false
 }
 
+# --- the front is borrowed, not kept -------------------------------------------------------
+# Previous: the window that had the front when Claude was brought forward (zero: Claude had it
+# already, or nobody). Brought: Claude is in front because of us, and the front is still to go back.
+# MayFront: only a send moves windows - status and read never do. WasMinimized: Claude was minimized
+# when the send began, so it goes back to that at the end.
+$script:Previous = [IntPtr]::Zero
+$script:Brought = $false
+$script:MayFront = $false
+$script:WasMinimized = $false
+
+# A minimized window isn't drawn, and a chat that isn't drawn stops updating: put it back, but
+# without the focus and under every other window, so what you're working in stays where it is.
+# (HWND_BOTTOM = 1; NOSIZE | NOMOVE | NOACTIVATE = 0x13; SW_SHOWNOACTIVATE = 4.)
+function Keep-Open($handle) {
+	if ([AlexanderWindows]::IsIconic($handle)) {
+		[void][AlexanderWindows]::ShowWindow($handle, 4)
+		[void][AlexanderWindows]::SetWindowPos($handle, [IntPtr]1, 0, 0, 0, 0, 0x13)
+	}
+}
+
+# Claude to the front, noting what had it (to give it back). Only for a send.
+function Bring-Front {
+	if (-not $script:MayFront) { return }
+
+	$now = [AlexanderWindows]::GetForegroundWindow()
+	if ($now -eq $handle) { return }
+
+	if ($now -ne [IntPtr]::Zero) { $script:Previous = $now }
+	$script:Brought = $true
+	[void](Show-Window $handle)
+}
+
+# The front back to the window that had it - but only while Claude still has it: if you've gone
+# somewhere else yourself, that stays.
+function Give-Back {
+	$previous = $script:Previous
+	$script:Previous = [IntPtr]::Zero
+	$script:Brought = $false
+
+	if ($previous -ne [IntPtr]::Zero -and [AlexanderWindows]::IsWindow($previous) -and -not [AlexanderWindows]::IsIconic($previous) -and [AlexanderWindows]::GetForegroundWindow() -eq $handle) {
+		[void](Show-Window $previous)
+	}
+}
+
 try {
 	$process = Find-Window
 
@@ -537,6 +590,13 @@ try {
 		$kept = Get-Clipboard-Kept
 
 
+		# From here the front is borrowed: the window that has it now gets it back (Give-Back).
+		$script:MayFront = $true
+		$script:WasMinimized = [AlexanderWindows]::IsIconic($handle)
+		$frontNow = [AlexanderWindows]::GetForegroundWindow()
+		if ($frontNow -ne $handle -and $frontNow -ne [IntPtr]::Zero) { $script:Previous = $frontNow }
+		$script:Brought = $true
+
 		try {
 			if (-not (Show-Window $handle)) { throw "Couldn't bring the Claude window to the front. Nothing was sent." }
 
@@ -573,24 +633,40 @@ try {
 
 		}
 
-		# Sent. Wait for Claude to start, then to have finished: not responding
-		# and the chat's text the same, three looks in a row.
+		# Sent: the front goes back at once, and Claude answers behind it.
+		Give-Back
+
+		# Wait for Claude to start, then to have finished: not responding and the
+		# chat's text the same, three looks in a row. In the background the chat is only
+		# as alive as the window is drawn (Keep-Open puts a minimized one back). No sign of
+		# life - nothing new 8 seconds after sending, or a busy chat whose text hasn't moved
+		# for 30 seconds - means it isn't being drawn: Claude comes forward and stays there
+		# until its reply is read.
 		$clock = [System.Diagnostics.Stopwatch]::StartNew()
 		$started = $false
 		$quiet = 0
 		$lastLength = -1
+		$lastSeen = $before
+		$still = 0
 		$timedOut = $false
 
 		while ($true) {
 			Start-Sleep -Milliseconds 1500
+			Keep-Open $handle
 			$state = Get-State $root
 			$chat = Read-Chat $state
 			$length = $chat.All.Length
+			$seen = Clean $chat.All
 
-			if ($state.Busy -or (Clean $chat.All) -ne $before) { $started = $true }
+			if ($state.Busy -or $seen -ne $before) { $started = $true }
+
+			if ($seen -ne $lastSeen) { $still = 0 } else { $still++ }
+			$lastSeen = $seen
 
 			if ($started -and -not $state.Busy -and $length -eq $lastLength) { $quiet++ } else { $quiet = 0 }
 			$lastLength = $length
+
+			if (-not $script:Brought -and (($still -ge 5 -and -not $started) -or ($still -ge 20 -and $state.Busy))) { Bring-Front }
 
 			if ($quiet -ge 3) { break }
 			if (-not $started -and $clock.Elapsed.TotalSeconds -gt 30) {
@@ -625,6 +701,10 @@ try {
 		Write-Answer @{ ok = $true; open = $true; reply = $reply; all = $all; timedOut = $timedOut; usage = $state.Usage; pages = $whole.Pages; found = $whole.Found; scrolledByYou = $whole.Moved; trace = $whole.Trace }
 	}
 	finally {
+		# The front back (when Claude was brought forward again to be read), and Claude minimized
+		# again if it was before the send - unless you're looking at it.
+		try { if ($script:Brought) { Give-Back } } catch { }
+		try { if ($script:WasMinimized -and [AlexanderWindows]::GetForegroundWindow() -ne $handle) { [void][AlexanderWindows]::ShowWindow($handle, 7) } } catch { }
 		try { $turn.ReleaseMutex() } catch { }
 	}
 }

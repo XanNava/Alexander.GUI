@@ -1,0 +1,21 @@
+<!doctype html>
+<!-- Asking for access, from the friend page's side: the real access.js and friend.js against a pretend relay (a replaced fetch) and a pretend
+     owner (WebCrypto, sealing a made-up link to the page's public key). Run by tests\Run-Tests.ps1 in a headless Chrome; nothing is sent anywhere. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>friend-access tests</title>
+</head>
+<body>
+<header id="bar"><h1 id="title"></h1><button id="menubtn" hidden></button><div id="menu" hidden></div></header>
+<div id="banner" hidden></div>
+<main id="view"></main>
+<div id="toast"></div>
+<pre id="out">running</pre>
+<script src="../web/access.js" defer></script>
+<script src="friend-access.js" defer></script>
+<script src="../web/friend.js" defer></script>
+<script src="../web/friend.menu.actions.js" defer></script>
+<script src="../web/friend.page.cards.js" defer></script>
+</body>
+</html>

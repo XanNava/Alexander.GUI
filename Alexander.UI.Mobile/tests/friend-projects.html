@@ -1,0 +1,21 @@
+<!doctype html>
+<!-- The friend page's project cards, run by tests\Run-Tests.ps1 in a headless Chrome (nothing is sent anywhere). Made-up data only.
+     It loads the real friend.js against the same markup as friend.html, then draws projects from made-up payloads. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>friend-projects tests</title>
+<link rel="stylesheet" href="../web/style.css">
+</head>
+<body>
+<header id="bar"><h1 id="title"></h1><button id="menubtn" hidden></button><div id="menu" hidden></div></header>
+<div id="banner" hidden></div>
+<main id="view"></main>
+<div id="toast"></div>
+<pre id="out">running</pre>
+<script src="../web/friend.js" defer></script>
+<script src="../web/friend.menu.actions.js" defer></script>
+<script src="../web/friend.page.cards.js" defer></script>
+<script src="friend-projects.js" defer></script>
+</body>
+</html>

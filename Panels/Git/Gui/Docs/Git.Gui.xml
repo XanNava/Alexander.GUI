@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<docs>
+	<member name="GitPanel">
+		<summary>
+			The Git repo panel's view. It asks the package's <c>repo</c> command which repository the folder picked in
+			Folders (or the active command window's folder) is in, and shows the answer; the command is logged and shown in
+			the panel's output pane like any other. The panel-only command <c>show --path</c> points it at a folder until
+			another is picked.
+		</summary>
+	</member>
+</docs>
