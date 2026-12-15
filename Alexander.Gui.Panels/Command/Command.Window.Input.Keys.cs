@@ -304,7 +304,7 @@ public sealed partial class CommandWindowPanel
 
 	// How many lines match (shown or not).
 	private void UpdateSearchCount() {
-		var count = search.Length == 0 ? 0 : allLines.Count(line => Matches(line.Text));
+		var count = search.Length == 0 ? 0 : allLines.Count(line => !ReferenceEquals(line, tailRow) && Matches(line.Text));
 		searchCount.Text = search.Length == 0 ? "" : count == 1 ? "1 line" : $"{count:N0} lines";
 		searchCount.Visibility = search.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
 	}
@@ -318,7 +318,7 @@ public sealed partial class CommandWindowPanel
 			return;
 		}
 
-		var matches = allLines.Where(line => Matches(line.Text)).ToList();
+		var matches = allLines.Where(line => !ReferenceEquals(line, tailRow) && Matches(line.Text)).ToList();
 
 		if (matches.Count == 0) {
 			searchCount.Text = "no lines";

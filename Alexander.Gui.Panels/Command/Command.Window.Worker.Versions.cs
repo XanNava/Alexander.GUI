@@ -306,8 +306,10 @@ public sealed partial class CommandWindowPanel
 				continue;
 			}
 
-			heading.Text = WorkerHeading(WorkerLabel(heading.WorkerPath!), info.Disabled, heading.Depth, info.Summary);
-			info.Summary.Stats = Workers.WorkerLog.StatsOf(heading.WorkerPath!, GapCap);
+			// Details still to come (a load in pieces): not read here - they are read in the background.
+			var skeleton = DetailsPending(heading.WorkerPath!);
+			heading.Text = WorkerHeading(skeleton ? ListName(heading.WorkerPath!) : WorkerLabel(heading.WorkerPath!), info.Disabled, heading.Depth, info.Summary);
+			info.Summary.Stats = skeleton ? null : Workers.WorkerLog.StatsOf(heading.WorkerPath!, GapCap);
 			ApplySummary(heading, info.Summary);
 			workerInfos[heading] = (info.Disabled, info.Summary);
 			relayout = true;

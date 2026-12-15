@@ -17,7 +17,10 @@ namespace Alexander.Gui.Panels.Command;
 
 public sealed partial class CommandWindowPanel
 {
-	private void LoadWorkerRows() {
+	// known: the folder's workers when they were read already (a load in pieces reads them off the UI thread).
+	// While deferDetails is on, a worker whose details haven't come yet (DetailsPending) is a skeleton: its name and
+	// the columns of its saved summary, a "…loading" row under it, nothing read for it - FillWorkerDetails does that.
+	private void LoadWorkerRows(List<(string Path, (string Name, bool Disabled, string? Parent, Workers.WorkerSummary Summary) Info)>? known = null) {
 		var folder = SessionFolder();
 
 		if (!string.Equals(folder, workersFolder, StringComparison.OrdinalIgnoreCase)) {
@@ -66,7 +69,7 @@ public sealed partial class CommandWindowPanel
 		}
 
 		var theme = Host.Theme;
-		var all = WorkersInOrder(folder);
+		var all = known ?? WorkersInOrder(folder);
 		var names = all.Select(item => Path.GetFileName(item.Path)).ToHashSet(StringComparer.OrdinalIgnoreCase);
 		var placed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -75,7 +78,9 @@ public sealed partial class CommandWindowPanel
 				return;
 			}
 
-			var text = WorkerHeading(WorkerLabel(path), info.Disabled, depth, info.Summary);
+			// Its prompt, its log and the lines of an open Output are read later (a label from a prompt too).
+			var skeleton = DetailsPending(path);
+			var text = WorkerHeading(skeleton ? ListName(path) : WorkerLabel(path), info.Disabled, depth, info.Summary);
 			OutputLine heading;
 
 			if (kept.TryGetValue("h|" + path, out var keptHeading)) {
@@ -98,7 +103,7 @@ public sealed partial class CommandWindowPanel
 			}
 
 			heading.Collapsed = !openWorkers.Contains(OpenKey(heading));
-			info.Summary.Stats = Workers.WorkerLog.StatsOf(path, GapCap);
+			info.Summary.Stats = skeleton ? null : Workers.WorkerLog.StatsOf(path, GapCap);
 			ApplySummary(heading, info.Summary);
 			workerInfos[heading] = (info.Disabled, info.Summary);
 			workerRunsSeen[path] = info.Summary.LastRun;
@@ -106,6 +111,13 @@ public sealed partial class CommandWindowPanel
 
 			if (parent is not null) {
 				Count(heading, +1);
+			}
+
+			// Opened before its details are in: this shows under it.
+			if (skeleton) {
+				var waiting = MakePendingRow(heading);
+				workerRows.Add(waiting);
+				pendingRows[path] = waiting;
 			}
 
 			// Its prompt (a text box and a play button), above its Output.
@@ -119,7 +131,7 @@ public sealed partial class CommandWindowPanel
 
 			prompt.Command = heading;
 			prompt.Depth = depth + 1;
-			var (promptText, settingsSet) = WorkerPromptInfo(path);
+			var (promptText, settingsSet) = skeleton ? ("", false) : WorkerPromptInfo(path);
 			prompt.ShowPrompt(promptText);
 			prompt.PromptEdited = text => SetWorkerPrompt(path, text);
 			prompt.ShowGear(openSettings.Contains(path), settingsSet);
@@ -191,6 +203,11 @@ public sealed partial class CommandWindowPanel
 
 			if (inner is not null) {
 				workerRows.AddRange(inner);
+			} else if (!output.Collapsed && skeleton) {
+				// Left open: its lines come with the worker's details.
+				var waiting = MakePendingRow(output);
+				workerRows.Add(waiting);
+				pendingRows[path + "|output"] = waiting;
 			} else if (!output.Collapsed) {
 				workerRows.AddRange(WorkerOutputRows(output));
 			}
@@ -502,11 +519,13 @@ public sealed partial class CommandWindowPanel
 	// there, holding everything up to the next one - folded but for the
 	// latest, each with its own TL;DR. Read now, the first time Output is
 	// opened.
-	private List<OutputLine> WorkerOutputRows(OutputLine output) {
+	private List<OutputLine> WorkerOutputRows(OutputLine output, List<Workers.WorkerLogEntry>? preRead = null) {
 		output.Lazy = false;
 		var theme = Host.Theme;
 		var rows = new List<OutputLine>();
-		var entries = output.WorkerPath is { } path ? Workers.WorkerLog.Read(path) : [];
+
+		// preRead: the log's entries, read in the background (a load in pieces).
+		var entries = preRead ?? (output.WorkerPath is { } path ? Workers.WorkerLog.Read(path) : []);
 		var runs = entries.Where(entry => entry.Type == Workers.WorkerLogEntry.RunType).ToList();
 		var from = runs.FindLastIndex(entry => entry.Title?.StartsWith("Run ", StringComparison.Ordinal) == true);
 		var shown = runs.Count > 0 ? runs.Skip(Math.Max(0, from)).ToList() : entries.Count > 0 ? [entries[^1]] : [];
@@ -656,6 +675,22 @@ public sealed partial class CommandWindowPanel
 	// put under it.
 	private void LoadWorkerOutputIfNeeded(OutputLine heading) {
 		if (!heading.Lazy || !heading.IsWorkerOutput) {
+			return;
+		}
+
+		// Opened before the worker's details are in (the list is still loading in pieces): "…loading" under it, and
+		// this worker is read next - FillWorkerDetails puts its lines in.
+		if (heading.WorkerPath is { } workerPath && DetailsPending(workerPath)) {
+			if (!pendingRows.ContainsKey(workerPath + "|output")) {
+				var waiting = MakePendingRow(heading);
+				var after = workerRows.IndexOf(heading);
+				workerRows.Insert(after + 1, waiting);
+				workerRowSet.Add(waiting);
+				allLines.Insert(allLines.IndexOf(heading) + 1, waiting);
+				pendingRows[workerPath + "|output"] = waiting;
+			}
+
+			PrioritizeWorker(workerPath, withOutput: true);
 			return;
 		}
 

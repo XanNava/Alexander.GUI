@@ -54,12 +54,22 @@ public sealed partial class CommandWindowPanel
 	// Shown: while filtering, every match (collapsed or not); otherwise
 	// every line but those under a collapsed command.
 	private bool Visible(OutputLine line) {
+		// The "…loading" line at the end belongs to no search.
+		if (ReferenceEquals(line, tailRow)) {
+			return !Filtering;
+		}
+
 		return Filtering ? Matches(line.Text) : line.AllOpen;
 	}
 
 	// ▾ / ▸ after a command: hide or show the output under it, in place (the
 	// list stays where it's scrolled to).
 	private void ToggleCollapsed(OutputLine command) {
+		// The start-up group opened or closed by hand stays as you left it (it opens and folds by itself otherwise).
+		if (!autoToggling && ReferenceEquals(command.Source, startSource)) {
+			startUpTouched = true;
+		}
+
 		command.Collapsed = !command.Collapsed;
 
 		if (command.Collapsed) {
@@ -81,6 +91,11 @@ public sealed partial class CommandWindowPanel
 
 			if (!command.Collapsed) {
 				LoadWorkerOutputIfNeeded(command);
+
+				// A worker opened before its details are in: its turn is now (its "…loading" shows till then).
+				if (!command.IsWorkerOutput && DetailsPending(workerPath)) {
+					PrioritizeWorker(workerPath, withOutput: false);
+				}
 			}
 
 			// Which workers show changed: their shading takes turns again.
@@ -136,11 +151,15 @@ public sealed partial class CommandWindowPanel
 		prompt.Text = session.Prompt;
 		restartButton.Visibility = session.CanRestart ? Visibility.Visible : Visibility.Collapsed;
 
-		// Another folder (/cd): its workers.
+		// Another folder (/cd): its workers, in pieces.
 		if (!string.Equals(SessionFolder(), workersFolder, StringComparison.OrdinalIgnoreCase)) {
-			LoadWorkers();
+			BeginStagedWorkers();
 			ShowMatching();
 		}
+
+		// The Shell starting or started: its start-up group, and the line at the end.
+		StepStartUp();
+		SyncTail();
 	}
 
 	// --- header: search, copy, restart, views ------------------------------------
@@ -675,31 +694,47 @@ public sealed partial class CommandWindowPanel
 	}
 
 	// Every line again (start, theme change).
-	private void Rebuild() {
+	private void Rebuild(bool staged = false) {
 		allLines.Clear();
 		currentCommand = null;
+		tailRow = null;
 
 		foreach (var line in session?.Lines ?? []) {
 			allLines.AddRange(MakeLines(line));
 		}
 
-		// The worker list first (made afresh: a theme change re-colours it).
+		// The worker list first (made afresh: a theme change re-colours it). Starting up it comes in pieces:
+		// the window shows at once, the headings follow, then each worker's details.
 		workerRowSet.Clear();
 		workerRows.Clear();
-		LoadWorkers();
+
+		if (staged) {
+			BeginStagedWorkers();
+		} else {
+			LoadWorkers();
+		}
 
 		// TL;DRs made before (for the same output) come back, without a request.
 		foreach (var group in allLines.Where(row => row.IsCommand && !row.IsTldr && !row.FixedCounts).ToList()) {
 			ApplyCachedTldr(group, show: false);
 		}
 
+		StepStartUp();
 		ShowMatching();
 		UpdateTimes();
+		SyncTail();
+	}
+
+	// A batch from the window: its rows go in before the line at the end ("…loading"), which comes back after them.
+	private void OnLinesAdded(IReadOnlyList<CommandLine> batch, int trimmed) {
+		DropTail();
+		AddLinesCore(batch, trimmed);
+		SyncTail();
 	}
 
 	// A batch from the window: added, then the oldest trimmed (the window
 	// has already done the same to its own list).
-	private void OnLinesAdded(IReadOnlyList<CommandLine> batch, int trimmed) {
+	private void AddLinesCore(IReadOnlyList<CommandLine> batch, int trimmed) {
 		foreach (var line in batch) {
 			foreach (var row in MakeLines(line)) {
 				allLines.Add(row);

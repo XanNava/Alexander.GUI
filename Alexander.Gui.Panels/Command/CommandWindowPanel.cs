@@ -307,6 +307,11 @@ public sealed partial class CommandWindowPanel : PanelLogic {
 			return;
 		}
 
+		// The Shell is starting: its start-up group shows open, so what it and Core do is seen as it happens.
+		if (Starting) {
+			collapsed.Remove(startSource);
+		}
+
 		ApplyLook();
 		Host.ThemeChanged += () => {
 			ApplyLook();
@@ -322,6 +327,7 @@ public sealed partial class CommandWindowPanel : PanelLogic {
 		WatchListScroll();
 		HookTimes();
 		HookSystem();
+		HookTail();
 
 		// The window's own events: unhooked in Dispose (only the host's are
 		// dropped by themselves), so a replaced generation can unload.
@@ -331,11 +337,13 @@ public sealed partial class CommandWindowPanel : PanelLogic {
 			lines.Clear();
 			collapsed.Clear();
 			currentCommand = null;
+			tailRow = null;
 
 			// The worker list stays (it isn't the window's output).
 			LoadWorkers();
 			ShowMatching();
 			UpdateTimes();
+			SyncTail();
 		};
 		onStateChanged = () => {
 			ShowState();
@@ -349,7 +357,7 @@ public sealed partial class CommandWindowPanel : PanelLogic {
 		// otherwise the first frames are rows still being built (black, or
 		// the top of the output) before it jumps to the end.
 		output.Opacity = 0;
-		Rebuild();
+		Rebuild(staged: true);
 		ShowState();
 
 		// Docking re-parents the window: back at the newest output, typing.
@@ -516,6 +524,8 @@ public sealed partial class CommandWindowPanel : PanelLogic {
 	public override void Dispose() {
 		timesTimer?.Stop();
 		systemTimer?.Stop();
+		tailTimer?.Stop();
+		CancelStaged();
 
 		if (session is not null) {
 			session.LinesAdded -= onLinesAdded;
@@ -810,7 +820,16 @@ public sealed partial class CommandWindowPanel : PanelLogic {
 
 	// The folder's workers, in the Workers list's order (saved per folder),
 	// then the rest by name.
-	private List<string> WorkerPaths(string folder) {
+	private List<string> WorkerPaths(string folder) => WorkerPathsIn(folder, WorkerOrderNames(folder));
+
+	// The Workers list's saved order for a folder: the file names, top first (read from the host, on the UI thread).
+	private List<string> WorkerOrderNames(string folder) {
+		var key = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).ToLowerInvariant();
+		return Host.LoadState<Workers.WorkerOrderState>("workers.order").Folders.TryGetValue(key, out var names) ? names : [];
+	}
+
+	// Reads only the folder: also run off the UI thread.
+	private static List<string> WorkerPathsIn(string folder, List<string> order) {
 		List<string> files;
 
 		try {
@@ -819,9 +838,6 @@ public sealed partial class CommandWindowPanel : PanelLogic {
 		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) {
 			return [];
 		}
-
-		var key = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).ToLowerInvariant();
-		var order = Host.LoadState<Workers.WorkerOrderState>("workers.order").Folders.TryGetValue(key, out var names) ? names : [];
 
 		return files
 			.OrderBy(file => order.FindIndex(name => string.Equals(name, Path.GetFileName(file), StringComparison.OrdinalIgnoreCase)) is var at and >= 0 ? at : int.MaxValue)
@@ -832,7 +848,12 @@ public sealed partial class CommandWindowPanel : PanelLogic {
 	// The workers with their summaries, each sub-worker right under its
 	// parent (as the Workers list shows them).
 	private List<(string Path, (string Name, bool Disabled, string? Parent, Workers.WorkerSummary Summary) Info)> WorkersInOrder(string folder) {
-		var all = WorkerPaths(folder)
+		return ReadWorkerStructure(folder, WorkerOrderNames(folder));
+	}
+
+	// Only reads the files (nothing of the window's): it also runs on a background thread (BeginStagedWorkers).
+	private static List<(string Path, (string Name, bool Disabled, string? Parent, Workers.WorkerSummary Summary) Info)> ReadWorkerStructure(string folder, List<string> order) {
+		var all = WorkerPathsIn(folder, order)
 			.Select(path => (Path: path, Info: Workers.WorkerFile.ReadSummary(path)))
 			.Where(item => item.Info is not null)
 			.Select(item => (item.Path, Info: item.Info!.Value))
@@ -909,6 +930,8 @@ public sealed partial class CommandWindowPanel : PanelLogic {
 	// group: its sub-workers first (groups too, one deeper), then "Output"
 	// last - its last run, read when Output is first opened.
 	private void LoadWorkers() {
+		// Whole and at once: a load in pieces that was going on is over.
+		CancelStaged();
 		RememberSystemFolds();
 		LoadWorkerRows();
 		LoadSystemGroups();
