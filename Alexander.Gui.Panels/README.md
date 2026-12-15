@@ -23,7 +23,7 @@ are the ones still to move.
 
 | Folder | `[Panel]` id | What it is |
 |---|---|---|
-| `Command\` | `command` | a command window: the Shell's output, history and input (not listed in View > Panels; one per window) |
+| `Command\` | `command` | a command window: the Shell's output, history and input (not listed in View > Panels; one per window). It loads in pieces (`Command.Window.Staged.cs`): the window and a `…initializing` line first, the start-up lines live, the worker headings next and their details after, with a `…loading` tail line only while something runs |
 | `Explorer\` | `storage`, `files` | the folder tree (`FoldersPanel`) and the files of the folder picked in it (`FilesPanel`) |
 | `Editor\` | `editor` | the Text editor, including the notes format |
 | `Workers\` | `workers`, `worker`, `permissions` | the workers list, one worker's window, and a worker's AI permissions |
