@@ -359,6 +359,7 @@ public sealed partial class DatabasePanel : PanelLogic {
 		info = DatabaseInfo.From(json);
 		file = info.File;
 		state.File = file;
+		await LoadMetaAsync();
 
 		// Reached the database: an earlier "no Shell ready" or other error on the host's status line is over.
 		Host.Report("");

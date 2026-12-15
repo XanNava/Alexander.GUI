@@ -27,7 +27,7 @@ are the ones still to move.
 | `Explorer\` | `storage`, `files` | the folder tree (`FoldersPanel`) and the files of the folder picked in it (`FilesPanel`) |
 | `Editor\` | `editor` | the Text editor, including the notes format |
 | `Workers\` | `workers`, `worker`, `permissions` | the workers list, one worker's window, and a worker's AI permissions |
-| `Database\` | `database` | the database panel (tables, rows, SQL, search, relation fan) over the `db.*` calls; its tabs are a `MiniDock` the user can rearrange and split; the Table view has an Active / Selected toggle (does a Visualizer click change its table) |
+| `Database\` | `database` | the database panel (tables, rows, SQL, search, relation fan) over the `db.*` calls; its tabs are a `MiniDock` the user can rearrange and split; the Table view has an Active / Selected toggle (does a Visualizer click change its table); the Visualizer fans a table's bubbles in layers (`FanRings.cs`), draws lines edge to edge behind solid bubbles, and keeps key names and colours in a `Meta` table (`DatabasePanel.KeyMeta.cs`) |
 | `Services\` | `services` | AI usage, router and connection health, and the page reader's data; it only calls named Core calls |
 | `Projects\` | `projects` | `.apj` projects: tasks, users and workers |
 | `Relay\` | `relay` | the PC side of the cloud relay, and sharing with friends |

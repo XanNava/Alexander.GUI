@@ -219,9 +219,21 @@ public sealed partial class DatabasePanel {
 
 	// --- drawing them ---------------------------------------------------------------------------------------
 
-	// The thin line from a bubble to a sub bubble hanging from it.
-	private void SubEdge(Vector2 from, Vector2 to) {
-		fanCanvas.Children.Add(new Line { X1 = from.X, Y1 = from.Y, X2 = to.X, Y2 = to.Y, Stroke = Host.Theme.Muted, StrokeThickness = 1, Opacity = 0.6 });
+	// The thin line from the edge of a bubble to the edge of a sub bubble hanging from it (none when they touch).
+	private void SubEdge(Vector2 from, float fromRadius, Vector2 to, float toRadius) {
+		var along = to - from;
+
+		if (along.Length() < 1) {
+			return;
+		}
+
+		along = Vector2.Normalize(along);
+		var start = from + along * fromRadius;
+		var finish = to - along * toRadius;
+
+		if (Vector2.Dot(finish - start, along) > 1f) {
+			fanCanvas.Children.Add(new Line { X1 = start.X, Y1 = start.Y, X2 = finish.X, Y2 = finish.Y, Stroke = Host.Theme.Muted, StrokeThickness = 1, Opacity = 0.6 });
+		}
 	}
 
 	private void SubBubble(SubNode node, Vector2 centre, float diameter) {
@@ -236,7 +248,7 @@ public sealed partial class DatabasePanel {
 		var face = new Ellipse {
 			Width = diameter,
 			Height = diameter,
-			Fill = theme.Surface,
+			Fill = BubbleFill(),
 			Stroke = ring,
 			StrokeThickness = node.Kind is SubKind.Panel or SubKind.Worker ? 1.75 : 1.25
 		};
@@ -329,7 +341,7 @@ public sealed partial class DatabasePanel {
 			Width = dot,
 			Height = dot,
 			CornerRadius = new CornerRadius(dot / 2),
-			Background = theme.Surface,
+			Background = BubbleFill(),
 			BorderBrush = theme.Accent,
 			BorderThickness = new Thickness(1.5),
 			Child = new TextBlock { Text = glyph, FontWeight = FontWeights.Bold, FontSize = 13, Foreground = theme.Accent, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, -1, 0, 0) }

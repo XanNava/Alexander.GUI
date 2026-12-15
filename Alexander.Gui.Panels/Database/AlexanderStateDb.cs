@@ -29,6 +29,7 @@ namespace Alexander.Gui.Panels.Database;
 internal static partial class AlexanderStateDb {
 	public const string KeysTable = "Keys";
 	public const string KeysGroup = "Keys";
+	public const string MetaTable = "Meta";
 	public const string PanelsTable = "Panels";
 	public const string AlexanderKind = "alexander";
 	public const string PanelKind = "panel";
@@ -440,6 +441,7 @@ internal static partial class AlexanderStateDb {
 			var keys = new Table(KeysTable, KeysGroup, "Every table of this database with its group - the root", new Column("table"), new Column("group"), new Column("kind"), new Column("db"), new Column("about")) { Display = "table" };
 			var all = new List<Table> { keys };
 			all.AddRange(Tables);
+			all.Add(MetaFor(File, all, keys.Display ?? "table"));
 
 			foreach (var table in all) {
 				keys.Add(table.Name, table.Group, "table", Title, table.About);
@@ -474,8 +476,9 @@ internal static partial class AlexanderStateDb {
 						}
 					}
 
+					// A row of Meta hangs from the Keys row of the table it is about; every other table's rows from its own.
 					if (index > 0) {
-						values["key"] = index + 1;
+						values["key"] = table.Name == MetaTable && row.Length > 0 && row[0] is string about ? all.FindIndex(other => other.Name.Equals(about, StringComparison.OrdinalIgnoreCase)) + 1 : index + 1;
 					}
 
 					rows.Add(values);
@@ -873,6 +876,74 @@ internal static partial class AlexanderStateDb {
 					if (Text("panel") is { Length: > 0 } id) {
 						result.Add(new Previous(id, Text("kind") ?? "", Text("title") ?? "", Text("type") ?? "", Text("folder"), Whole("tab_group"), Whole("position"),
 							row.TryGetProperty("selected", out var selected) && selected.ValueKind == JsonValueKind.True, Text("seen"), Text("db") ?? ""));
+					}
+				}
+			}
+		}
+		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException) {
+			// An unreadable old file: nothing is carried over from it.
+		}
+
+		return result;
+	}
+
+	// The Meta table: how the Visualizer draws the database (DatabasePanel.KeyMeta.cs). One row for each key - the `key`
+	// column every table has, pointing at its own row in Keys - saying what it is called on its line (the name of the Keys
+	// column that names the rows: "table"), and what the user set before: their rows are carried over from the file as it
+	// is on disk (the rest of a state database is rebuilt, so edits to it aren't kept; the names and colours are).
+	private static Table MetaFor(string file, List<Table> all, string keyName) {
+		var meta = new Table(MetaTable, KeysGroup, "How the Visualizer draws this database: a name and a colour for each key (a column that points at another table) and a colour for each table - set by right-clicking them there",
+			new Column("table"), new Column("column"), new Column("title"), new Column("color")) { Display = "table" };
+
+		var tables = all.Append(meta).ToList();
+		var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+		foreach (var (table, column, title, color) in ReadPreviousMeta(file)) {
+			var about = tables.FirstOrDefault(known => known.Name.Equals(table, StringComparison.OrdinalIgnoreCase));
+
+			// A table or column that is gone takes its row with it.
+			if (about is null || (column.Length > 0 && column != "key" && !about.Columns.Any(known => known.Name.Equals(column, StringComparison.OrdinalIgnoreCase)))) {
+				continue;
+			}
+
+			if (seen.Add($"{about.Name}|{column}")) {
+				meta.Add(about.Name, column, title, color.Length == 0 ? null : color);
+			}
+		}
+
+		foreach (var table in tables.Skip(1)) {
+			if (seen.Add($"{table.Name}|key")) {
+				meta.Add(table.Name, "key", keyName, null);
+			}
+		}
+
+		return meta;
+	}
+
+	private static List<(string Table, string Column, string Title, string Color)> ReadPreviousMeta(string path) {
+		var result = new List<(string Table, string Column, string Title, string Color)>();
+
+		try {
+			if (!File.Exists(path)) {
+				return result;
+			}
+
+			using var document = JsonDocument.Parse(File.ReadAllBytes(path));
+
+			if (!document.RootElement.TryGetProperty("tables", out var tables) || tables.ValueKind != JsonValueKind.Array) {
+				return result;
+			}
+
+			foreach (var table in tables.EnumerateArray()) {
+				if (!table.TryGetProperty("name", out var name) || name.GetString() != MetaTable || !table.TryGetProperty("rows", out var rows) || rows.ValueKind != JsonValueKind.Array) {
+					continue;
+				}
+
+				foreach (var row in rows.EnumerateArray()) {
+					string Text(string key) => row.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : "";
+
+					if (Text("table").Length > 0) {
+						result.Add((Text("table"), Text("column"), Text("title"), Text("color")));
 					}
 				}
 			}

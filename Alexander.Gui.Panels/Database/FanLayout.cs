@@ -30,14 +30,17 @@ internal sealed record FanPlacement(string Table, string? Parent, Vector2 Positi
 //     free for the line back to its parent (n tables use n + 1 spokes), centred on the way
 //     out. Every second table (2nd, 4th...) of a parent turns its fan by 180/n degrees (n =
 //     how many tables it fans), so neighbouring branches don't line their spokes up.
+//   * A parent with more bubbles than fit round it on one ring (with `Gap` of air between neighbours) fans them in
+//     layers: the nearest ring takes as many as fit, the next ring (staggered by half a step, as near as keeps the
+//     air) takes the next lot, and so on (Rings.Spread). The lines to the outer layers run behind the inner bubbles.
 //   * Bubbles never overlap: when two would (two sub graphs of the same table, or a branch
 //     reaching into the next one), the lines from their lowest common parent to ALL of its
 //     connected bubbles get longer - by a tenth a time - until nothing touches. So a parent
-//     with many sub graphs simply gets a wider ring, and the tables round it make room. (The lines grow to 40 times
+//     with many sub graphs simply gets a wider fan, and the tables round it make room. (The lines grow to 40 times
 //     the plain length at most: past that the bubbles are left touching rather than the fan growing for ever.)
 internal static class FanLayout {
-	// The least air between two bubbles, in layout units; each round of spreading makes the lines this much longer.
-	private const float Gap = 10f;
+	// The least air between two bubbles, in layout units.
+	private const float Gap = 14f;
 	private const float Growth = 1.1f;
 	private const float MostScale = 40f;
 	private const int MostRounds = 120;
@@ -95,20 +98,18 @@ internal static class FanLayout {
 					return;
 				}
 
-				float[] angles;
-
-				if (outward is null) {
-					angles = RadialLayout.GetAngles(kids.Count, 0f);
-				}
-				else {
-					var back = outward.Value + 180f;
-					var turn = stagger && number % 2 == 0 && kids.Count >= 2 ? 180f / kids.Count : 0f;
-					angles = RadialLayout.GetAngles(kids.Count + 1, back + turn)[1..];
-				}
+				// The root fans from straight up. Any other table keeps the spoke back to its parent free (centred on the
+				// way back), and every second table turns its fan by half a step so neighbouring branches don't line their
+				// spokes up.
+				var turn = outward is not null && stagger && number % 2 == 0 && kids.Count >= 2 ? 180f / kids.Count : 0f;
+				var start = outward is null ? 0f : outward.Value + 180f + turn;
+				var scale = ScaleOf(table);
+				var wanted = kids.Select(kid => unit * (1 + Height(kid)) * scale).ToArray();
+				var span = 2 * kids.Max(kid => radii[kid]) + Gap;
+				var spots = Rings.Spread(wanted, span, start, freeSpoke: outward is not null);
 
 				for (var i = 0; i < kids.Count; i++) {
-					var line = unit * (1 + Height(kids[i])) * ScaleOf(table);
-					Place(kids[i], table, RadialLayout.PointAtAngle(position, line, angles[i], yDown: true), angles[i], depth + 1, line, i + 1);
+					Place(kids[i], table, RadialLayout.PointAtAngle(position, spots[i].Radius, spots[i].Angle, yDown: true), spots[i].Angle, depth + 1, spots[i].Radius, i + 1);
 				}
 			}
 

@@ -8,6 +8,8 @@ using Microsoft.UI.Xaml.Shapes;
 
 using Windows.Foundation;
 
+using UiColor = Windows.UI.Color;
+
 namespace Alexander.Gui.Panels.Database;
 
 // The Visualizer tab: the tables as a bubble web - the relation fan. The root table is in the middle;
@@ -25,7 +27,12 @@ namespace Alexander.Gui.Panels.Database;
 //   * The +/- under a bubble opens it out or shrinks it; a table whose rows have databases of their own (the
 //     Alexander database's Panels and Workers) fans a small bubble for each - the sub graphs, a worker's opening
 //     out into what its steps returned, in the version picked: DatabasePanel.SubGraphs.cs, FanSubGraphs.cs.
-//   * Bubbles never overlap: FanLayout lengthens the lines of a parent whose bubbles would touch.
+//   * Bubbles never overlap: a parent with more bubbles than fit round it fans them in layers (FanRings), and FanLayout
+//     lengthens the lines of a parent whose bubbles would still touch.
+//   * A line runs from the edge of one bubble to the edge of the other, never to the middle. The bubbles are solid (BubbleFill),
+//     so a line that passes behind a bubble on its way to one further out is hidden by it.
+//   * A key's name on its line is the title set for its column (the Meta table), else the column's name; its colour, and a table's
+//     ring colour, are set by right-clicking them. The selected ring is pushed away from the table's own colour (DatabasePanel.KeyMeta.cs).
 public sealed partial class DatabasePanel {
 	private ComboBox fanRoot = null!;
 	private Button fanExpand = null!;
@@ -314,7 +321,7 @@ public sealed partial class DatabasePanel {
 		var subs = subList.ToDictionary(sub => sub.Id, StringComparer.OrdinalIgnoreCase);
 		var placed = FanLayout.Compute(FanItems(fan, unit, subList), unit, Setting("stagger") != "off");
 		var diameter = Diameter(unit);
-		var radius = diameter / 2;
+		var radiusOf = placed.ToDictionary(placement => placement.Table, placement => placement.Radius, StringComparer.OrdinalIgnoreCase);
 		var (left, top, right, bottom) = FanLayout.Bounds(placed, 44);
 		var contentW = right - left + 40;
 		var contentH = bottom - top + 40;
@@ -332,25 +339,26 @@ public sealed partial class DatabasePanel {
 		var circles = placed.Select(placement => (at[placement.Table], placement.Radius)).ToList();
 		var taken = new List<LabelBox>();
 
-		// Lines first (so the bubbles cover their ends): each parent to each child.
+		// Lines first, from one bubble's edge to the other's (the bubbles are solid, so a line that passes behind a bubble is
+		// hidden by it): each parent to each child.
 		foreach (var placement in placed.Where(placement => placement.Parent is not null)) {
 			var parent = placement.Parent!;
 
 			// A sub bubble hangs from its bubble on a thin plain line (no reference, so no arrow or name).
 			if (subs.ContainsKey(placement.Table)) {
-				SubEdge(at[parent], at[placement.Table]);
+				SubEdge(at[parent], radiusOf[parent], at[placement.Table], placement.Radius);
 				continue;
 			}
 
 			var references = Between(parent, placement.Table);
-			Edge(parent, at[parent], placement.Table, at[placement.Table], radius, references, dashed: references.Count == 0, label: true, circles: circles, taken: taken);
+			Edge(parent, at[parent], radiusOf[parent], placement.Table, at[placement.Table], placement.Radius, references, dashed: references.Count == 0, label: true, circles: circles, taken: taken);
 			drawn.Add(Key(parent, placement.Table));
 		}
 
 		// Other references between tables that are both in the fan.
 		foreach (var relation in info.Relations.Where(relation => inFan.Contains(relation.From) && inFan.Contains(relation.To) && !relation.From.Equals(relation.To, StringComparison.OrdinalIgnoreCase))) {
 			if (drawn.Add(Key(relation.From, relation.To))) {
-				Edge(relation.From, at[relation.From], relation.To, at[relation.To], radius, Between(relation.From, relation.To), dashed: true, label: false);
+				Edge(relation.From, at[relation.From], radiusOf[relation.From], relation.To, at[relation.To], radiusOf[relation.To], Between(relation.From, relation.To), dashed: true, label: false);
 			}
 		}
 
@@ -367,17 +375,11 @@ public sealed partial class DatabasePanel {
 
 	private static string Key(string a, string b) => string.Compare(a, b, StringComparison.OrdinalIgnoreCase) < 0 ? $"{a}|{b}" : $"{b}|{a}";
 
-	// A line from one bubble's middle to another's, with an arrow for each reference (ending at the
-	// table that is pointed at) and, on request, the columns' names halfway.
-	private void Edge(string nameA, Vector2 from, string nameB, Vector2 to, float radius, List<RelationInfo> references, bool dashed, bool label, IReadOnlyList<(Vector2 Centre, float Radius)>? circles = null, List<LabelBox>? taken = null) {
+	// A line from the edge of one bubble to the edge of another (the circles are radiusA and radiusB; it stops at them, not
+	// at their middles), with an arrow for each reference (ending at the table that is pointed at) and, on request, the
+	// keys' names beside it.
+	private void Edge(string nameA, Vector2 from, float radiusA, string nameB, Vector2 to, float radiusB, List<RelationInfo> references, bool dashed, bool label, IReadOnlyList<(Vector2 Centre, float Radius)>? circles = null, List<LabelBox>? taken = null) {
 		var theme = Host.Theme;
-		var line = new Line { X1 = from.X, Y1 = from.Y, X2 = to.X, Y2 = to.Y, Stroke = theme.Muted, StrokeThickness = dashed ? 1.25 : 2, Opacity = dashed ? 0.7 : 0.9 };
-
-		if (dashed) {
-			line.StrokeDashArray = [4, 4];
-		}
-
-		fanCanvas.Children.Add(line);
 		var direction = to - from;
 
 		if (direction.Length() < 1) {
@@ -385,10 +387,23 @@ public sealed partial class DatabasePanel {
 		}
 
 		direction = Vector2.Normalize(direction);
+		var start = from + direction * radiusA;
+		var finish = to - direction * radiusB;
+
+		// Bubbles that touch have no line between them.
+		if (Vector2.Dot(finish - start, direction) > 1f) {
+			var line = new Line { X1 = start.X, Y1 = start.Y, X2 = finish.X, Y2 = finish.Y, Stroke = theme.Muted, StrokeThickness = dashed ? 1.25 : 2, Opacity = dashed ? 0.7 : 0.9 };
+
+			if (dashed) {
+				line.StrokeDashArray = [4, 4];
+			}
+
+			fanCanvas.Children.Add(line);
+		}
 
 		foreach (var relation in references) {
 			var towardsB = relation.To.Equals(nameB, StringComparison.OrdinalIgnoreCase);
-			var tip = towardsB ? to - direction * radius : from + direction * radius;
+			var tip = towardsB ? finish : start;
 			var back = towardsB ? -direction : direction;
 			var side = new Vector2(-back.Y, back.X);
 
@@ -405,25 +420,59 @@ public sealed partial class DatabasePanel {
 			return;
 		}
 
-		var text = references.Count == 0 ? "no reference" : string.Join(", ", references.Select(relation => relation.Column));
-
 		// The text stands off the line on an underline of its own, joined to the line by a 45 degree leader (FanLabels).
-		var ink = LabelBrush();
+		// It names each key - the title set for its column (the Meta table), else the column's name - in that key's
+		// colour (the usual label colour when none is set). The leader fades from the line's colour into the key's; the
+		// underline is the key's colour.
+		var usual = LabelBrush();
+		var words = new StackPanel { Orientation = Orientation.Horizontal, Padding = new Thickness(2, 0, 2, 1) };
+		var length = 0;
 
-		var words = new TextBlock {
-			Text = text,
-			FontSize = 11,
-			FontWeight = FontWeights.SemiBold,
-			Foreground = ink,
-			Padding = new Thickness(2, 0, 2, 1),
-			FontStyle = references.Count == 0 ? Windows.UI.Text.FontStyle.Italic : Windows.UI.Text.FontStyle.Normal
-		};
+		if (references.Count == 0) {
+			words.Children.Add(new TextBlock { Text = "no reference", FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = usual, FontStyle = Windows.UI.Text.FontStyle.Italic });
+			length = 12;
+		}
+
+		var colours = new List<UiColor>();
+
+		for (var i = 0; i < references.Count; i++) {
+			var relation = references[i];
+			var colour = KeyColor(relation);
+			var text = KeyTitle(relation) + (i < references.Count - 1 ? ", " : "");
+			colours.Add(colour ?? ((SolidColorBrush)usual).Color);
+			length += text.Length;
+
+			var name = new TextBlock { Text = text, FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = colour is { } own ? new SolidColorBrush(own) : usual, Background = theme.Transparent };
+			ToolTipService.SetToolTip(name, $"{relation.From}.{relation.Column} → {relation.To}\nRight-click: name this key, or set its colour");
+
+			name.RightTapped += (_, e) => {
+				e.Handled = true;
+				KeyMenu(relation).ShowAt(name, e.GetPosition(name));
+			};
+
+			words.Children.Add(name);
+		}
 
 		words.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-		var size = new Vector2(words.DesiredSize.Width > 1 ? (float)words.DesiredSize.Width : text.Length * 6.5f + 4, words.DesiredSize.Height > 1 ? (float)words.DesiredSize.Height : 15f);
-		var place = FanLabels.Place(from, to, radius, radius, size, circles ?? [], taken ?? []);
+		var size = new Vector2(words.DesiredSize.Width > 1 ? (float)words.DesiredSize.Width : length * 6.5f + 4, words.DesiredSize.Height > 1 ? (float)words.DesiredSize.Height : 15f);
+		var place = FanLabels.Place(from, to, radiusA, radiusB, size, circles ?? [], taken ?? []);
+		var ink = new SolidColorBrush(colours.Count > 0 ? colours[0] : ((SolidColorBrush)usual).Color);
 
-		fanCanvas.Children.Add(new Line { X1 = place.Anchor.X, Y1 = place.Anchor.Y, X2 = place.Elbow.X, Y2 = place.Elbow.Y, Stroke = ink, StrokeThickness = 1.5 });
+		// The angled leader: from the line's colour (at the line) to the key's (at the underline).
+		var leader = new Line { X1 = place.Anchor.X, Y1 = place.Anchor.Y, X2 = place.Elbow.X, Y2 = place.Elbow.Y, StrokeThickness = 1.5, Stroke = ink };
+
+		if (theme.Muted is SolidColorBrush lineBrush) {
+			var across = place.Anchor.X <= place.Elbow.X ? 0.0 : 1.0;
+			var down = place.Anchor.Y <= place.Elbow.Y ? 0.0 : 1.0;
+
+			leader.Stroke = new LinearGradientBrush {
+				StartPoint = new Point(across, down),
+				EndPoint = new Point(1 - across, 1 - down),
+				GradientStops = [new GradientStop { Color = lineBrush.Color, Offset = 0 }, new GradientStop { Color = ink.Color, Offset = 1 }]
+			};
+		}
+
+		fanCanvas.Children.Add(leader);
 		fanCanvas.Children.Add(new Line { X1 = place.Elbow.X, Y1 = place.Elbow.Y, X2 = place.End.X, Y2 = place.End.Y, Stroke = ink, StrokeThickness = 1.5 });
 		Canvas.SetLeft(words, place.Text.X);
 		Canvas.SetTop(words, place.Text.Y);
@@ -439,10 +488,11 @@ public sealed partial class DatabasePanel {
 		var theme = Host.Theme;
 		var table = info?.Table(placement.Table);
 		var (stroke, thickness) = BubbleRing(placement.Table, root);
+		// Solid, so the lines that pass behind a bubble (to ones further out) are hidden by it.
 		var face = new Ellipse {
 			Width = diameter,
 			Height = diameter,
-			Fill = theme.Surface,
+			Fill = BubbleFill(),
 			Stroke = stroke,
 			StrokeThickness = thickness
 		};
@@ -499,7 +549,7 @@ public sealed partial class DatabasePanel {
 			Width = dot,
 			Height = dot,
 			CornerRadius = new CornerRadius(dot / 2),
-			Background = theme.Surface,
+			Background = BubbleFill(),
 			BorderBrush = theme.Accent,
 			BorderThickness = new Thickness(2),
 			Child = new TextBlock { Text = "+", FontWeight = FontWeights.Bold, FontSize = 14, Foreground = theme.Accent, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, -2, 0, 0) }
@@ -546,12 +596,14 @@ public sealed partial class DatabasePanel {
 	}
 
 	// The ring round a bubble: the root's is the heaviest; the marked bubble (the one clicked, or else the table the tabs
-	// show) is accent; on Active the Table box's table keeps a thinner accent ring while another bubble is marked.
+	// show) is in the selected colour; on Active the Table box's table keeps a thinner selected ring while another bubble
+	// is marked. A table's own ring is its colour (set in the Meta table), else the muted one; the selected colour is
+	// pushed away from it (SelectedBrush), so a table whose colour is like the selected colour still shows it is selected.
 	private (Brush Stroke, double Thickness) BubbleRing(string name, bool root) {
-		var theme = Host.Theme;
 		var marked = name.Equals(graphPick ?? currentTable, StringComparison.OrdinalIgnoreCase);
 		var shown = name.Equals(currentTable, StringComparison.OrdinalIgnoreCase);
-		return (marked || shown || root ? theme.Accent : theme.Muted, root ? 3.5 : marked ? 3 : shown ? 2 : 1.5);
+		var own = TableBrush(name);
+		return (marked || shown || root ? SelectedBrush(own) : own, root ? 3.5 : marked ? 3 : shown ? 2 : 1.5);
 	}
 
 	// Makes a table the one the tabs show, without redrawing anything.
@@ -621,6 +673,8 @@ public sealed partial class DatabasePanel {
 		if (TableToggle(table) is { } toggle) {
 			menu.Items.Add(MenuItem(toggle.Glyph == "+" ? "Expand" : "Shrink", toggle.Click));
 		}
+
+		menu.Items.Add(ColorMenu("Colour of the table", TableMetaColor(table), color => SetMetaAsync(table, "", null, color)));
 
 		menu.Items.Add(MenuItem("Make root", () => {
 			ResetFan(table);
