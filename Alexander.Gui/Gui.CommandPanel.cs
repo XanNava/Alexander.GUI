@@ -14,8 +14,12 @@ namespace Alexander.Gui;
 // A command window: the front end for one Shell process. The Shell does
 // the work - builds and loads Core, runs commands, handles /rebuild - and
 // this keeps what has to outlive any reload: the Shell session, the output
-// so far, the command history, and the loading bar (while the Shell starts or
-// builds / loads Core the window is greyed out and takes no input: Gate).
+// so far, the command history, and the loading bar (while a Shell that is
+// already running rebuilds / reloads Core the window is greyed out and takes no
+// input: Gate). A Shell STARTING (the window opening, Restart) is not gated: the
+// window shows at once and fills in as the Shell reports (its start-up lines, the
+// panel's "…initializing" line), and what is typed meanwhile waits in RunAsync
+// until the Shell is ready.
 //
 // What you see and type into is a hot panel (Alexander.Gui.Panels,
 // Command/CommandWindowPanel - [Panel] id "command"), shown inside this
@@ -432,13 +436,20 @@ internal sealed class CommandPanel : UserControl, IPanel, ICommandSession, IPane
 				_ => status
 			};
 
-			// The loading bar: Core building or loading, until it's ready or failed.
+			// The loading bar: a running Shell's Core building or loading, until it's ready or failed. A Shell
+			// starting for the first time (not ready yet) doesn't dim the window: the panel shows it.
 			switch (stage) {
 				case HostStages.Building:
-					SetLoading(text is { Length: > 0 } && text.StartsWith("Waiting", StringComparison.Ordinal) ? text : "Rebuilding Core…");
+					if (session.IsReady) {
+						SetLoading(text is { Length: > 0 } && text.StartsWith("Waiting", StringComparison.Ordinal) ? text : "Rebuilding Core…");
+					}
+
 					break;
 				case HostStages.Loading:
-					SetLoading("Loading Core…");
+					if (session.IsReady) {
+						SetLoading("Loading Core…");
+					}
+
 					break;
 				case HostStages.Failed:
 					// The lines above say why (and the header: "Core failed - see above").
@@ -504,7 +515,9 @@ internal sealed class CommandPanel : UserControl, IPanel, ICommandSession, IPane
 	private async Task StartAsync() {
 		var session = Session;
 		status = "Starting the Shell…";
-		SetLoading(status);
+
+		// Ends the bar a restart's stop phase put up: the new Shell starts with the window usable.
+		SetLoading(null);
 		StateUpdated();
 
 		if (workbench.Settings.EffectiveShellPath is not { } shellPath) {

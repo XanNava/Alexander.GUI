@@ -44,6 +44,8 @@ public sealed partial class CommandWindowPanel
 
 	// For the debug snapshot: how long each piece of the last staged load took.
 	private string stagedTimings = "(not staged yet)";
+	private long stagedFillMs;
+	private int stagedPieces;
 
 	// --- the worker list, in pieces --------------------------------------------------------
 
@@ -62,6 +64,8 @@ public sealed partial class CommandWindowPanel
 		CancelStaged();
 		var run = stagedRun;
 		detailsReady.Clear();
+		stagedFillMs = 0;
+		stagedPieces = 0;
 		var folder = SessionFolder();
 
 		if (folder is null) {
@@ -136,7 +140,9 @@ public sealed partial class CommandWindowPanel
 		var done = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 		var batch = new List<WorkerDetail>();
 
-		void Flush(bool urgent) {
+		// Each piece is small (a few workers), so Normal: at Low it waited behind everything else a start-up does
+		// (seven windows loading at once made it ten seconds or more) while input still gets its turn between pieces.
+		void Flush() {
 			if (batch.Count == 0) {
 				return;
 			}
@@ -144,7 +150,7 @@ public sealed partial class CommandWindowPanel
 			var send = batch.ToList();
 			var count = done.Count;
 			batch.Clear();
-			Ui(urgent ? Priority.Normal : Priority.Low, () => FillWorkerDetails(send, count, todo.Count));
+			Ui(Priority.Normal, () => FillWorkerDetails(send, count, todo.Count));
 		}
 
 		while (run == stagedRun) {
@@ -163,13 +169,14 @@ public sealed partial class CommandWindowPanel
 			done.Add(next);
 
 			if (asked || batch.Count >= 3) {
-				Flush(asked);
+				Flush();
 			}
 		}
 
-		Flush(false);
+		Flush();
+		var backgroundMs = timer.ElapsedMilliseconds - readMs;
 
-		Ui(Priority.Low, () => {
+		Ui(Priority.Normal, () => {
 			deferDetails = false;
 			stagedProgress = null;
 
@@ -179,7 +186,7 @@ public sealed partial class CommandWindowPanel
 
 			pendingRows.Clear();
 			SyncTail();
-			stagedTimings = $"structure {readMs} ms (background), {todo.Count} headings {headingsMs} ms (UI), details {timer.ElapsedMilliseconds - readMs} ms (background, in pieces)";
+			stagedTimings = $"structure {readMs} ms (background); {todo.Count} headings {headingsMs} ms (UI); details read in {backgroundMs} ms (background), put in over {stagedPieces} steps = {stagedFillMs} ms (UI); all there {timer.ElapsedMilliseconds} ms after the start";
 		});
 	}
 
@@ -213,6 +220,7 @@ public sealed partial class CommandWindowPanel
 
 	// A few workers' details are in: their label, prompt, time and, if their Output was left open, its lines.
 	private void FillWorkerDetails(List<WorkerDetail> batch, int done, int total) {
+		var piece = Stopwatch.StartNew();
 		stagedProgress = (done, total);
 		var cap = GapCap;
 		var changed = false;
@@ -271,6 +279,8 @@ public sealed partial class CommandWindowPanel
 		}
 
 		SyncTail();
+		stagedFillMs += piece.ElapsedMilliseconds;
+		stagedPieces++;
 	}
 
 	// An Output left open comes back: its lines go under it, in the list.
