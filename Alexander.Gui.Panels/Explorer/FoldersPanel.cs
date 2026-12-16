@@ -521,6 +521,11 @@ public sealed partial class FoldersPanel : PanelLogic {
 		};
 
 		tree.ItemInvoked += (_, e) => {
+			// A right-click is for the menu (OnRightTapped), not a click on the folder: it picks and opens nothing.
+			if (IsRightClickInvoke()) {
+				return;
+			}
+
 			// Ctrl+click picks / unpicks a folder, Shift+click picks every
 			// visible folder from the last one picked to this one.
 			var ctrl = KeyIsDown(Windows.System.VirtualKey.Control);
@@ -574,6 +579,8 @@ public sealed partial class FoldersPanel : PanelLogic {
 		};
 
 		tree.SelectionChanged += (_, _) => {
+			NoteSelectionChanged();
+
 			// What was picked before this change: Ctrl+click needs it, as the
 			// tree may or may not have toggled the clicked row itself by then.
 			pickedBefore = pickedNow;
@@ -593,6 +600,9 @@ public sealed partial class FoldersPanel : PanelLogic {
 		};
 
 		tree.RightTapped += OnRightTapped;
+
+		// handledEventsToo: the row handles the press first; this notes which button it was and puts back a selection it made.
+		tree.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(OnTreePointerPressed), handledEventsToo: true);
 
 		// Live events for a test tool (PanelTrace: only written while panel-trace-on exists).
 		trace = new PanelTrace(tree, "folders", TraceRows);

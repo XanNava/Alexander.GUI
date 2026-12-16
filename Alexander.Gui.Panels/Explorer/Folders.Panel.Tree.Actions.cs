@@ -218,8 +218,10 @@ public sealed partial class FoldersPanel
 
 	// --- context menu ------------------------------------------------------
 
-	// Right-click selects the item under the pointer and offers the actions.
-	// For a file they apply to its folder.
+	// Right-click offers the actions for the row under the pointer: it is the target of the menu and nothing more -
+	// not selected, not opened or folded, no other panel told. (A folder selected here makes the Files, Git and Database
+	// panels follow it and brings its command window forward, which changes the Workers list.) For a file the actions
+	// apply to its folder.
 	private void OnRightTapped(object sender, RightTappedRoutedEventArgs e) {
 		var source = e.OriginalSource as DependencyObject;
 
@@ -241,12 +243,9 @@ public sealed partial class FoldersPanel
 			return;
 		}
 
-		// Picking several: leave the ticks (and the working folder) alone;
-		// the menu acts on the row clicked, plus copying everything ticked.
-		if (!selecting) {
-			tree.SelectedNode = node;
-			OnSelected(entry);
-		}
+		// The tree may have selected the row itself on the press: that is put back. Picking several: the ticks
+		// stay as they are; the menu acts on the row clicked, plus copying everything ticked.
+		KeepSelectionAfterRightPress(node);
 
 		var path = entry.Path;
 		var folder = entry.Folder;
@@ -282,13 +281,13 @@ public sealed partial class FoldersPanel
 				Add("Remove bookmark", () => {
 					saved.Bookmarks.RemoveAll(bookmark => string.Equals(bookmark, path, Comparison));
 					Save();
-					RebuildAndRevealAsync(path).Forget(Host, "Updating bookmarks");
+					Rebuild();
 				});
 			} else {
 				Add("Bookmark", () => {
 					saved.Bookmarks.Add(path);
 					Save();
-					RebuildAndRevealAsync(path).Forget(Host, "Updating bookmarks");
+					Rebuild();
 				});
 			}
 		}
@@ -304,6 +303,70 @@ public sealed partial class FoldersPanel
 
 		menu.ShowAt(item, e.GetPosition(item));
 		e.Handled = true;
+	}
+
+	// The last press on the tree: which button, and when. A right press is for the menu, so the tree's own click handling
+	// (ItemInvoked) ignores it instead of picking the folder and opening or folding it.
+	private bool lastPressRight;
+	private long lastPressAt;
+
+	// The node selected now and the one before it, and when that last changed (single selection).
+	private TreeViewNode? selectedNow;
+	private TreeViewNode? selectedBefore;
+	private long selectedChangedAt;
+
+	private void OnTreePointerPressed(object sender, PointerRoutedEventArgs e) {
+		lastPressRight = e.GetCurrentPoint(tree).Properties.IsRightButtonPressed;
+		lastPressAt = Environment.TickCount64;
+
+		// The row has handled the press (and maybe selected itself) by the time it gets here.
+		if (lastPressRight && !selecting) {
+			var source = e.OriginalSource as DependencyObject;
+
+			while (source is not null and not TreeViewItem) {
+				source = VisualTreeHelper.GetParent(source);
+			}
+
+			if (source is TreeViewItem item && tree.NodeFromContainer(item) is { Content: FolderEntry } node) {
+				KeepSelectionAfterRightPress(node);
+			}
+		}
+	}
+
+	// ItemInvoked is a click on a row; one made by the right button (still down, or pressed a moment ago) is not.
+	private bool IsRightClickInvoke() {
+		return KeyIsDown(Windows.System.VirtualKey.RightButton) || (lastPressRight && Environment.TickCount64 - lastPressAt < 400);
+	}
+
+	private void NoteSelectionChanged() {
+		if (!ReferenceEquals(selectedNow, tree.SelectedNode)) {
+			selectedBefore = selectedNow;
+			selectedNow = tree.SelectedNode;
+			selectedChangedAt = Environment.TickCount64;
+		}
+	}
+
+	// A right press on a row can make the tree select it. The row should only be the target of the menu, so a selection
+	// that came with this very press (not an older one: Reveal, a left click a moment ago) goes back to what it was.
+	private void KeepSelectionAfterRightPress(TreeViewNode clicked) {
+		if (selecting || !lastPressRight || !ReferenceEquals(tree.SelectedNode, clicked) || ReferenceEquals(selectedBefore, clicked)
+			|| selectedChangedAt < lastPressAt - 60) {
+			return;
+		}
+
+		trace?.Log($"Right press selected '{clicked.Content}': put back");
+		var before = selectedBefore;
+
+		try {
+			if (before is null) {
+				tree.SelectedNodes.Clear();
+			} else {
+				tree.SelectedNode = before;
+			}
+		}
+		catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or System.Runtime.InteropServices.COMException) {
+			trace?.Log($"Putting the selection back failed: {exception.Message}");
+		}
 	}
 
 	// --- the + on a folder row -------------------------------------------------
