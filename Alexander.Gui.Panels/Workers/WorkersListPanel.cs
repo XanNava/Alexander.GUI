@@ -804,10 +804,8 @@ public sealed partial class WorkersListPanel : PanelLogic {
 	// panels rebuild keeps them): "top" = the copied worker's file name,
 	// "wrk:<file name>" = each .wrk's text, "log:<file name>" = its run log.
 	// A snapshot from when Copy was clicked.
-	private const string ClipboardKey = "workers.clipboard";
-
 	private Dictionary<string, string>? Clipboard() {
-		return Host.Shared.Read<Dictionary<string, string>>(ClipboardKey) is { } copied && copied.ContainsKey("top") ? copied : null;
+		return WorkerClipboard.Read(Host);
 	}
 
 	// "Paste Name (+ 2 sub-workers)", or null when nothing's copied.

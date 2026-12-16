@@ -906,6 +906,15 @@ public sealed partial class CommandWindowPanel
 		menu.Items.Add(copySelected);
 		menu.Items.Add(copy);
 
+		// On a worker's line: the worker itself, as the Workers list's and the Worker window's Copy worker do. Paste it in a
+		// Workers list (a clone) or in a project's Workers (the worker, by its path).
+		if (ownWorker is not null && File.Exists(ownWorker)) {
+			var copyWorker = new MenuFlyoutItem { Text = Workers.WorkerClipboard.Label(ownWorker) };
+			ToolTipService.SetToolTip(copyWorker, "Copies this worker: paste it in a Workers list (a clone) or in a project's Workers tab (the worker itself, by its file).");
+			copyWorker.Click += (_, _) => Workers.WorkerClipboard.Copy(Host, ownWorker);
+			menu.Items.Add(copyWorker);
+		}
+
 		// On a worker's line: rename it (as its name in the Worker window does).
 		if (picked == 1 && output.SelectedItems[0] is OutputLine { WorkerPath: { } workerPath, IsWorkerOutput: false, ResponseKey: null }) {
 			var rename = new MenuFlyoutItem { Text = "Rename" };

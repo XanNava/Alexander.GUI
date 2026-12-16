@@ -56,6 +56,7 @@ public sealed partial class ProjectsPanel {
 		made.AddRequested += () => Do(AddAsync, "Adding");
 		made.CellDoubleTapped += OnDoubleTap;
 		made.ContextRequested += OnContext;
+		made.AddLineContextRequested += OnAddLineContext;
 		made.SelectionChanged += UpdateRemove;
 		view = made;
 		return made;
@@ -189,38 +190,30 @@ public sealed partial class ProjectsPanel {
 		body.Children.Add(Labelled("Notes (only you see these; the web app never gets them)", notes));
 		body.Children.Add(problemText);
 
-		var dialog = new ContentDialog {
-			Title = task is null ? "New task" : "Change the task",
-			Content = new ScrollViewer { Content = body, MaxHeight = 520 },
-			PrimaryButtonText = task is null ? "Add" : "Save",
-			CloseButtonText = "Cancel",
-			DefaultButton = ContentDialogButton.Primary
-		};
-
 		string? dueText = null;
 
-		dialog.PrimaryButtonClick += (_, args) => {
+		// False keeps the dialog open, with what is wrong shown in it.
+		bool Accept() {
 			var typed = due.Text.Trim();
 			var parsed = DateTime.MinValue;
 
 			if (title.Text.Trim().Length == 0) {
 				problemText.Text = "A task needs a title.";
 				problemText.Visibility = Visibility.Visible;
-				args.Cancel = true;
+				return false;
 			}
-			else if (typed.Length > 0 && !DateTime.TryParse(typed, CultureInfo.InvariantCulture, DateTimeStyles.None, out parsed)) {
+
+			if (typed.Length > 0 && !DateTime.TryParse(typed, CultureInfo.InvariantCulture, DateTimeStyles.None, out parsed)) {
 				problemText.Text = "The due date isn't a date: write it like 2026-12-31, or leave it empty.";
 				problemText.Visibility = Visibility.Visible;
-				args.Cancel = true;
+				return false;
 			}
-			else {
-				dueText = typed.Length == 0 ? null : parsed.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-			}
-		};
 
-		dialog.Opened += (_, _) => title.Focus(FocusState.Programmatic);
+			dueText = typed.Length == 0 ? null : parsed.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+			return true;
+		}
 
-		if (await Host.ShowDialogAsync(dialog) != ContentDialogResult.Primary) {
+		if (!await DialogAsync(task is null ? "New task" : "Change the task", body, task is null ? "Add" : "Save", Accept, () => title.Focus(FocusState.Programmatic))) {
 			return;
 		}
 
@@ -385,14 +378,7 @@ public sealed partial class ProjectsPanel {
 			body.Children.Add(box);
 		}
 
-		var dialog = new ContentDialog {
-			Title = "Add users to the project",
-			Content = new ScrollViewer { Content = body, MaxHeight = 420 },
-			PrimaryButtonText = "Add",
-			CloseButtonText = "Cancel"
-		};
-
-		if (await Host.ShowDialogAsync(dialog) != ContentDialogResult.Primary) {
+		if (!await DialogAsync("Add users to the project", body, "Add")) {
 			return;
 		}
 
@@ -482,7 +468,7 @@ public sealed partial class ProjectsPanel {
 		}
 
 		itemHint.Text = data.Workers.Count == 0
-			? "No workers yet. + Worker adds the ones this project uses."
+			? "No workers yet. + Worker makes a new one here (or adds ones that exist); Paste worker adds one you copied."
 			: "Everyone in Users sees the workers marked Shared, and their sub-workers. Right-click a worker to hide it or give it users of its own.";
 
 		ShowTable("workers", WorkerColumns, rows, "Add workers");
@@ -553,10 +539,15 @@ public sealed partial class ProjectsPanel {
 			}
 		};
 
-		var body = new StackPanel { Spacing = 6, MinWidth = 440 };
+		var body = new StackPanel { Spacing = 6, MinWidth = 420 };
 
 		body.Children.Add(new TextBlock {
-			Text = "Everyone in the project's Users sees the workers you add, and each one's sub-workers. Untick Shared later on a worker to keep it private.",
+			Text = "Add makes a new worker in the project's folder, and opens it. To add workers that exist already instead, tick them first (Other file… finds more).",
+			TextWrapping = TextWrapping.Wrap
+		});
+
+		body.Children.Add(new TextBlock {
+			Text = "Everyone in the project's Users sees the workers in it, and each one's sub-workers. Untick Shared later on a worker to keep it private.",
 			TextWrapping = TextWrapping.Wrap,
 			FontSize = 12,
 			Opacity = 0.8
@@ -566,22 +557,27 @@ public sealed partial class ProjectsPanel {
 		body.Children.Add(new ScrollViewer { Content = list, MaxHeight = 300 });
 		body.Children.Add(other);
 
-		var dialog = new ContentDialog { Title = "Add workers to the project", Content = body, PrimaryButtonText = "Add", CloseButtonText = "Cancel" };
-
-		if (await Host.ShowDialogAsync(dialog) != ContentDialogResult.Primary) {
+		if (!await DialogAsync("Add workers to the project", body, "Add")) {
 			return;
 		}
 
 		var chosen = boxes.Where(item => item.Box.IsChecked == true).Select(item => item.Path).ToList();
 
 		if (chosen.Count == 0) {
+			await CreateWorkerAsync(data);
 			return;
 		}
 
-		var added = 0;
+		await AddWorkerPathsAsync(data, chosen);
+	}
+
+	// Puts these workers (full paths of .wrk files) in the project - by reference: the files stay where they are - then draws the
+	// list again with them picked. Says what happened; returns the ones that went in.
+	private async Task<List<string>> AddWorkerPathsAsync(ProjectData data, IReadOnlyList<string> paths) {
+		var added = new List<string>();
 		string? failure = null;
 
-		foreach (var path in chosen) {
+		foreach (var path in paths) {
 			try {
 				await AddRowAsync(ProjectFile.WorkersTable, new JsonObject {
 					["path"] = ProjectFile.StorePath(data.Folder, path),
@@ -590,7 +586,7 @@ public sealed partial class ProjectsPanel {
 					["added"] = ProjectFile.Today()
 				});
 
-				added++;
+				added.Add(path);
 			}
 			catch (InvalidOperationException exception) {
 				failure = exception.Message;
@@ -598,13 +594,185 @@ public sealed partial class ProjectsPanel {
 		}
 
 		Reload();
+		PickWorkers(added);
 
 		if (failure is not null) {
 			Fail(failure);
 		}
 		else {
-			Say($"Added {Plural(added, "worker", "workers")} to the project.");
+			Say(added.Count == 1
+				? $"Added the worker \"{Path.GetFileNameWithoutExtension(added[0])}\" to the project."
+				: $"Added {Plural(added.Count, "worker", "workers")} to the project.");
 		}
+
+		return added;
+	}
+
+	// The project's Workers table with these workers (full paths) picked and in view.
+	private void PickWorkers(IReadOnlyList<string> paths) {
+		if (project is not { } data || view is null || tab != "workers") {
+			return;
+		}
+
+		var ids = data.Workers
+			.Where(worker => paths.Any(path => SameFile(ProjectFile.ResolvePath(data.Folder, worker.Path), path)))
+			.Select(worker => (object)worker.Id)
+			.ToList();
+
+		if (ids.Count == 0) {
+			return;
+		}
+
+		view.SetSelected(ids);
+		view.ScrollTo(ids[^1]);
+		UpdateRemove();
+	}
+
+	// Add with nothing ticked: a new worker (.wrk) in the project's folder, put in the project, and shown - in the project's list,
+	// in the Workers list (which lists the active command window's folder: that goes to the project's) and in the Worker window.
+	private async Task CreateWorkerAsync(ProjectData data) {
+		if (!Directory.Exists(data.Folder)) {
+			throw new InvalidOperationException("The project's folder isn't there any more, so there is nowhere to make a worker.");
+		}
+
+		string path;
+
+		try {
+			path = WorkerFile.CreateIn(data.Folder);
+			WorkerOrder.AppendLast(Host, path);
+		}
+		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) {
+			throw new InvalidOperationException($"Couldn't make a worker in {data.Folder}: {exception.Message}");
+		}
+
+		if ((await AddWorkerPathsAsync(data, [path])).Count > 0) {
+			await ShowWorkerAsync(path);
+		}
+	}
+
+	// The worker picked in the Workers list and open in the Worker window. The Workers list shows the folder of the active command
+	// window, so that window goes to the worker's folder when it is somewhere else (a window is opened there when there is none).
+	private async Task ShowWorkerAsync(string path) {
+		var folder = Path.GetDirectoryName(path) ?? "";
+
+		try {
+			if (Host.ActiveCommandWindowId is { } window) {
+				if (!(Host.ActiveFolder is { } active && PanelKit.SamePath(active, folder, Host.PathComparison))) {
+					await Host.WhenReadyAsync(window).WaitAsync(TimeSpan.FromSeconds(10));
+					await Host.SetFolderAsync(window, folder);
+				}
+			}
+			else {
+				await Host.WhenReadyAsync(Host.OpenCommandWindow(folder)).WaitAsync(TimeSpan.FromSeconds(10));
+			}
+		}
+		catch (Exception exception) when (exception is InvalidOperationException or IOException or TimeoutException) {
+			Host.Report($"The Workers list couldn't be taken to {folder}: {exception.Message}", isError: true);
+		}
+
+		Host.Shared.Post(WorkerKeys.Selected, path);
+		Host.ShowPanel("workers");
+		Host.ShowPanel("worker");
+	}
+
+	// Paste worker: the worker last copied (Copy worker in the terminal, the Workers list or the Worker window), else the path of a
+	// .wrk file on the system clipboard - put in the project by reference.
+	private async Task PasteWorkerAsync() {
+		var data = project ?? throw new InvalidOperationException("No project is open.");
+
+		if (tab != "workers") {
+			ShowTab("workers");
+		}
+
+		var path = WorkerClipboard.Reference(Host) ?? await WorkerPathOnClipboardAsync();
+
+		if (path is null) {
+			Say("There is no worker to paste: right-click a worker (in the terminal, the Workers list or the Worker window) and pick Copy worker first.");
+			return;
+		}
+
+		if (data.WorkerPaths(sharingOnly: false).Any(have => SameFile(have, path))) {
+			PickWorkers([path]);
+			Say($"\"{Path.GetFileNameWithoutExtension(path)}\" is in the project already.");
+			return;
+		}
+
+		await AddWorkerPathsAsync(data, [path]);
+	}
+
+	// A .wrk file's full path, when that is what the system clipboard holds as text (Copy worker path does that).
+	private static async Task<string?> WorkerPathOnClipboardAsync() {
+		try {
+			var held = Windows.ApplicationModel.DataTransfer.Clipboard.GetContent();
+
+			if (!held.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.Text)) {
+				return null;
+			}
+
+			var text = (await held.GetTextAsync()).Trim().Trim('"');
+
+			return text.EndsWith(WorkerFile.Extension, StringComparison.OrdinalIgnoreCase) && Path.IsPathRooted(text) && File.Exists(text)
+				? Path.GetFullPath(text)
+				: null;
+		}
+		catch (Exception exception) when (exception is not OutOfMemoryException) {
+			// The clipboard was busy or held something else: nothing to paste from it.
+			return null;
+		}
+	}
+
+	// A worker file was renamed (in the Worker window, or the terminal): the project's row for it follows, so it isn't left "file missing".
+	private void OnWorkerRenamed(string oldPath, string newPath) {
+		if (disposed || project is not { } data) {
+			return;
+		}
+
+		var rows = data.Workers.Where(worker => SameFile(ProjectFile.ResolvePath(data.Folder, worker.Path), oldPath)).ToList();
+
+		if (rows.Count == 0) {
+			return;
+		}
+
+		Do(async () => {
+			foreach (var row in rows) {
+				var values = new JsonObject { ["path"] = ProjectFile.StorePath(data.Folder, newPath) };
+
+				if (row.Name.Length == 0 || row.Name == Path.GetFileNameWithoutExtension(oldPath)) {
+					values["name"] = Path.GetFileNameWithoutExtension(newPath);
+				}
+
+				await UpdateRowAsync(ProjectFile.WorkersTable, row.Id, values);
+			}
+
+			Reload();
+		}, "Following a renamed worker");
+	}
+
+	// The tooltip of Paste worker: which worker it would add.
+	private void ShowPasteTip() {
+		if (pasteItem is null) {
+			return;
+		}
+
+		ToolTipService.SetToolTip(pasteItem, WorkerClipboard.Reference(Host) is { } held
+			? $"Adds {Path.GetFileNameWithoutExtension(held)}, the worker you copied, to the project. Ctrl+V does the same after a click in this panel."
+			: "Adds the worker you copied to the project: right-click a worker (terminal, Workers list, Worker window) and pick Copy worker first. A worker file's path on the clipboard works too. Ctrl+V does the same after a click in this panel.");
+	}
+
+	// Right-click on the blank + line: Paste worker.
+	private void OnAddLineContext(TableHit hit) {
+		if (project is null || tab != "workers") {
+			return;
+		}
+
+		var menu = new MenuFlyout();
+		var held = WorkerClipboard.Reference(Host);
+		var paste = new MenuFlyoutItem { Text = held is null ? "Paste worker" : $"Paste worker \"{Path.GetFileNameWithoutExtension(held)}\"" };
+		ToolTipService.SetToolTip(paste, "Adds the worker you copied (Copy worker) to this project: the worker itself, by its file, not a clone. Ctrl+V does the same.");
+		paste.Click += (_, _) => Do(PasteWorkerAsync, "Pasting a worker");
+		menu.Items.Add(paste);
+		AddItem(menu, "Add workers…", () => Do(AddWorkersAsync, "Adding"));
+		menu.ShowAt(hit.Cell, hit.Position);
 	}
 
 	// The .wrk files in a folder and a few levels down (not into build output, repositories or links).
@@ -678,6 +846,14 @@ public sealed partial class ProjectsPanel {
 		menu.Items.Add(toggle);
 
 		var full = ProjectFile.ResolvePath(data.Folder, worker.Path);
+
+		// Copy worker (to paste in another project, or a Workers list) and Paste worker (the one copied, into this project).
+		if (ids.Count == 1 && full.Length > 0 && File.Exists(full)) {
+			AddItem(menu, WorkerClipboard.Label(full), () => WorkerClipboard.Copy(Host, full));
+		}
+
+		AddItem(menu, "Paste worker", () => Do(PasteWorkerAsync, "Pasting a worker"));
+		menu.Items.Add(new MenuFlyoutSeparator());
 
 		if (ids.Count == 1 && full.Length > 0 && File.Exists(full)) {
 			AddItem(menu, "Users of this worker…", () => Do(async () => {

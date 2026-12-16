@@ -4,7 +4,7 @@
     Banner:   ProjectsBanner, ProjectsTitle, ProjectsDetail (the coloured header: grey no project, amber no users yet, green shared)
     Top row:  ProjectPicker, NewProject, OpenProject, ForgetProject, OpenTables, ShowFile
     Tabs:     TabTasks, TabUsers, TabWorkers
-    Actions:  AddItem, RemoveItem, HideDone (tasks only), ItemHint
+    Actions:  AddItem, RemoveItem, PasteItem (workers only), HideDone (tasks only), ItemHint
     Pages:    EmptyPage (EmptyTitle, EmptyText, EmptyNew, EmptyOpen), TableHost;  StatusText
   Colours, spacing and control heights are set in code (from the theme).
 -->
@@ -52,6 +52,7 @@
     <StackPanel x:Name="Actions" Orientation="Horizontal" Spacing="4">
       <Button x:Name="AddItem" Content="+ Task" />
       <Button x:Name="RemoveItem" Content="Remove" ToolTipService.ToolTip="Take the selected rows out of the project" />
+      <Button x:Name="PasteItem" Content="Paste worker" Visibility="Collapsed" />
       <CheckBox x:Name="HideDone" Content="Hide done" MinWidth="0" Margin="8,0,0,0" />
       <TextBlock x:Name="ItemHint" VerticalAlignment="Center" FontSize="11" Opacity="0.7" Margin="8,0,0,0" />
     </StackPanel>

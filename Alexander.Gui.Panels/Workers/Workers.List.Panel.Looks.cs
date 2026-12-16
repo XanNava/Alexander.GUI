@@ -322,20 +322,9 @@ public sealed partial class WorkersListPanel
 	}
 
 
+	// The same Copy worker as the terminal's and the Worker window's (WorkerClipboard): a clone's snapshot, and the worker's path.
 	private void CopyWorkers(string path) {
-		var copied = new Dictionary<string, string> { ["top"] = Path.GetFileName(path) };
-		var all = WithSubWorkers(path);
-
-		foreach (var worker in all) {
-			copied["wrk:" + Path.GetFileName(worker)] = File.ReadAllText(worker);
-
-			if (File.Exists(WorkerLog.PathOf(worker))) {
-				copied["log:" + Path.GetFileName(worker)] = File.ReadAllText(WorkerLog.PathOf(worker));
-			}
-		}
-
-		Host.Shared.Post(ClipboardKey, copied);
-		Host.Report($"Copied {Path.GetFileNameWithoutExtension(path)}{(all.Count > 1 ? $" and {all.Count - 1} sub-worker{(all.Count == 2 ? "" : "s")}" : "")} - right-click a Workers list to paste it", isError: false);
+		WorkerClipboard.Copy(Host, path);
 	}
 
 	// A clone of the copied workers in this folder: same state (commands,

@@ -46,6 +46,7 @@ public sealed partial class ProjectsPanel : PanelLogic {
 	private TextBlock tabWorkersText = null!;
 	private Button addItem = null!;
 	private Button removeItem = null!;
+	private Button? pasteItem;
 	private CheckBox hideDone = null!;
 	private TextBlock itemHint = null!;
 	private StackPanel emptyPage = null!;
@@ -98,6 +99,7 @@ public sealed partial class ProjectsPanel : PanelLogic {
 		tabWorkersText = Part<TextBlock>("TabWorkersText");
 		addItem = Part<Button>("AddItem");
 		removeItem = Part<Button>("RemoveItem");
+		pasteItem = OptionalPart<Button>("PasteItem");
 		hideDone = Part<CheckBox>("HideDone");
 		itemHint = Part<TextBlock>("ItemHint");
 		emptyPage = Part<StackPanel>("EmptyPage");
@@ -107,6 +109,10 @@ public sealed partial class ProjectsPanel : PanelLogic {
 		statusText = Part<TextBlock>("StatusText");
 
 		controls.AddRange([picker, newProject, openProject, forgetProject, openTables, showFile, addItem, removeItem, Part<Button>("EmptyNew"), Part<Button>("EmptyOpen")]);
+
+		if (pasteItem is not null) {
+			controls.Add(pasteItem);
+		}
 
 		tab = TabNames.Contains(state.Tab) ? state.Tab : "tasks";
 		hideDone.IsChecked = state.HideDone;
@@ -129,6 +135,17 @@ public sealed partial class ProjectsPanel : PanelLogic {
 		addItem.Click += (_, _) => Do(AddAsync, "Adding");
 		removeItem.Click += (_, _) => Do(RemoveSelectedAsync, "Removing");
 
+		// Paste worker: the button, and Ctrl+V after a click in the panel (on the Workers tab).
+		if (pasteItem is not null) {
+			pasteItem.Click += (_, _) => Do(PasteWorkerAsync, "Pasting a worker");
+		}
+
+		PanelPaste.Attach(root, () => project is not null && tab == "workers", () => Do(PasteWorkerAsync, "Pasting a worker"));
+		ShowPasteTip();
+
+		// A renamed worker keeps its row (else a worker made here, then renamed, would show as "file missing").
+		Workers.WorkerFile.Renamed += OnWorkerRenamed;
+
 		hideDone.Checked += (_, _) => SetHideDone(true);
 		hideDone.Unchecked += (_, _) => SetHideDone(false);
 
@@ -145,6 +162,9 @@ public sealed partial class ProjectsPanel : PanelLogic {
 			}
 			else if (key == SharedKeys.ExplorerFolder && !disposed) {
 				pickedFolder = Host.Shared.Read<string>(SharedKeys.ExplorerFolder) is { Length: > 0 } folder ? folder : null;
+			}
+			else if (key == Workers.WorkerClipboard.Key && !disposed) {
+				ShowPasteTip();
 			}
 		};
 
@@ -165,6 +185,7 @@ public sealed partial class ProjectsPanel : PanelLogic {
 	public override void Dispose() {
 		disposed = true;
 		timer?.Stop();
+		Workers.WorkerFile.Renamed -= OnWorkerRenamed;
 		base.Dispose();
 	}
 
@@ -351,6 +372,10 @@ public sealed partial class ProjectsPanel : PanelLogic {
 		showFile.IsEnabled = open;
 		addItem.IsEnabled = open;
 		hideDone.Visibility = open && tab == "tasks" ? Visibility.Visible : Visibility.Collapsed;
+
+		if (pasteItem is not null) {
+			pasteItem.Visibility = open && tab == "workers" ? Visibility.Visible : Visibility.Collapsed;
+		}
 
 		if (project is null) {
 			removeItem.IsEnabled = false;
@@ -646,19 +671,22 @@ public sealed partial class ProjectsPanel : PanelLogic {
 
 	// --- small dialogs ------------------------------------------------------------------------------------------------------
 
+	// Every dialog of this panel covers this panel only (PanelDialog), not the whole window. accept returning false keeps it open;
+	// opened puts the focus where it belongs (else the primary button has it).
+	private Task<bool> DialogAsync(string title, UIElement body, string primary, Func<bool>? accept = null, Action? opened = null) {
+		return PanelDialog.ShowAsync(Host, root, title, body, primary, "Cancel", accept, opened);
+	}
+
 	private async Task<string?> AskTextAsync(string title, string label, string? initial, string primary) {
 		var box = new TextBox { Text = initial ?? "", MinWidth = 380 };
 		var content = new StackPanel { Spacing = 8 };
 		content.Children.Add(new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap, MaxWidth = 420 });
 		content.Children.Add(box);
 
-		var dialog = new ContentDialog { Title = title, Content = content, PrimaryButtonText = primary, CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Primary };
-		dialog.Opened += (_, _) => {
+		if (!await DialogAsync(title, content, primary, opened: () => {
 			box.Focus(FocusState.Programmatic);
 			box.SelectAll();
-		};
-
-		if (await Host.ShowDialogAsync(dialog) != ContentDialogResult.Primary) {
+		})) {
 			return null;
 		}
 
@@ -666,13 +694,6 @@ public sealed partial class ProjectsPanel : PanelLogic {
 	}
 
 	private async Task<bool> ConfirmAsync(string title, string message, string primary) {
-		var dialog = new ContentDialog {
-			Title = title,
-			Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, MaxWidth = 440 },
-			PrimaryButtonText = primary,
-			CloseButtonText = "Cancel"
-		};
-
-		return await Host.ShowDialogAsync(dialog) == ContentDialogResult.Primary;
+		return await DialogAsync(title, new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, MaxWidth = 440 }, primary);
 	}
 }

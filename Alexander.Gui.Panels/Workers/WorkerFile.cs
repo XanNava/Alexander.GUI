@@ -747,6 +747,19 @@ public sealed class WorkerFile {
 	// A worker was renamed: its sub-workers' Parent and its parent's TODO
 	// links (SplitTo) follow, so the list and the links still work.
 	public static void LinksRenamed(string oldPath, string newPath) {
+		try {
+			RenameLinks(oldPath, newPath);
+		}
+		finally {
+			// What else points at the file by its path (a project's Workers) follows it too.
+			Renamed?.Invoke(oldPath, newPath);
+		}
+	}
+
+	// A worker file was renamed (old path, new path), on the UI thread.
+	public static event Action<string, string>? Renamed;
+
+	private static void RenameLinks(string oldPath, string newPath) {
 		var (oldName, newName) = (Path.GetFileName(oldPath), Path.GetFileName(newPath));
 
 		foreach (var other in Directory.EnumerateFiles(Path.GetDirectoryName(newPath)!, "*" + Extension)) {

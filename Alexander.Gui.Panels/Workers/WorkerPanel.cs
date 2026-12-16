@@ -265,6 +265,23 @@ public sealed partial class WorkerPanel : PanelLogic {
 		};
 
 
+		// Right-click the worker (its header, its commands' empty space - not a box you can type in, which keeps its own menu):
+		// Copy worker, as in the Workers list and the terminal.
+		View.AddHandler(UIElement.RightTappedEvent, new Microsoft.UI.Xaml.Input.RightTappedEventHandler((_, e) => {
+			if (path is null || worker is null || InTextBox(e.OriginalSource as DependencyObject)) {
+				return;
+			}
+
+			var shown = path;
+			var menu = new MenuFlyout();
+			var copy = new MenuFlyoutItem { Text = WorkerClipboard.Label(shown) };
+			ToolTipService.SetToolTip(copy, "Copies this worker: paste it in a Workers list (a clone) or in a project's Workers tab (the worker itself, by its file).");
+			copy.Click += (_, _) => WorkerClipboard.Copy(Host, shown);
+			menu.Items.Add(copy);
+			menu.ShowAt(View, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions { Position = e.GetPosition(View) });
+			e.Handled = true;
+		}), handledEventsToo: false);
+
 		// Another command window became active: if the worker shown isn't in
 		// its folder, clear it at once - the Workers list then says which
 		// one to show here.
@@ -296,6 +313,17 @@ public sealed partial class WorkerPanel : PanelLogic {
 
 		// A run asked for while this window was being made.
 		HandleRunRequest();
+	}
+
+	// Whether this element is in a box you type in (or is one).
+	private static bool InTextBox(DependencyObject? at) {
+		for (; at is not null; at = VisualTreeHelper.GetParent(at)) {
+			if (at is TextBox or RichEditBox or PasswordBox) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	// The terminal's ▶ on a worker's prompt row: run that worker, if it's the one shown.

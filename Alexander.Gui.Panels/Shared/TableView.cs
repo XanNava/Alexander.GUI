@@ -257,6 +257,9 @@ internal sealed class TableView : Grid {
 	public event Action<int>? HeaderTapped;
 	public event Action<TableHit>? CellDoubleTapped;
 	public event Action<TableHit>? ContextRequested;
+
+	// A right-click on the blank + line at the end (AddLine): Row is null, Column the cell, Position inside it.
+	public event Action<TableHit>? AddLineContextRequested;
 	public event Action? SelectionChanged;
 	public event Action<TableRow>? RowOpened;
 	public event Action<TableRow>? RowClosed;
@@ -750,6 +753,14 @@ internal sealed class TableView : Grid {
 			cell.Tapped += (_, e) => {
 				e.Handled = true;
 				AddRequested?.Invoke();
+			};
+
+			var slot = s;
+			var shown = cell;
+
+			cell.RightTapped += (_, e) => {
+				e.Handled = true;
+				AddLineContextRequested?.Invoke(new TableHit(null, slot, shown, e.GetPosition(shown)));
 			};
 
 			cells.Add(cell);
