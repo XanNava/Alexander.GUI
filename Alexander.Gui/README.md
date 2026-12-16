@@ -76,6 +76,16 @@ Notes for each panel are in `%AppData%\Alexander\notes`, outside any repository.
 To see what a running GUI is doing without clicking in it: write any text to `%AppData%\Alexander\Gui\state-request` and read
 `app-state.json` (every field of every Alexander object, found by reflection; secrets hidden).
 
+## Export and import the layout
+
+File > **Export layout...** writes one JSON file (`layout-bundle`, version 1) with the window layout and look: `Gui\state.json`, `Gui\settings.json`,
+`Gui\theme.json` and `view-settings.json`, and nothing else (no keys, no databases, no worker files). The layout is saved first. The two
+machine-bound settings (`shellPath`, `effectiveShellPath`) are left out. File > **Import layout...** reads such a file, asks, and only STAGES it
+(`Gui\layout-import`); the next start applies it (`LayoutTransfer.ApplyPendingAtStart`, the first thing `Program.Main` does), after copying what it
+replaces to `Gui\layout-backups\<yyyyMMdd-HHmmss>` (the newest 10 are kept). The exporter's data folder is rewritten to this machine's in every path
+and `Alexander.adb` / `BetterOS.adb` to the local name, so the same file moves Alexander's setup into BetterOS (which has the same two menu items).
+Files: `Gui.LayoutBundle.cs` (the format: pure code), `Gui.LayoutTransfer.cs` (menu actions and dialogs), `Gui.LayoutFileDialog.cs` (the Windows file dialogs).
+
 ## Rules
 
 - Anything new should be hot if it can be: panel code plus, if it needs the Shell side, a Core named call. A new member on
