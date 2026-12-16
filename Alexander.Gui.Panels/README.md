@@ -35,7 +35,7 @@ are the ones still to move.
 | `Security\` | `security` | sign-in sessions, running applications, and network capture (which needs Wireshark) |
 | `Hardware\` | `hardware.audio.playback`, `hardware.audio.recording` | audio devices (Windows, macOS and Linux backends) |
 | `Phone\` | none | the phone app's API (`PhoneApi`, friends, notifications, runs); used by the GUI's gateway |
-| `Shared\` | none | helpers panels use: `PanelKit`, `TableView`, `TextArea`, `ScrollArea`, `PanelKeys`, `ClaudeApp`, `PanelTrace`, `MiniDock` (tab groups inside one panel: drag, split, resize; its groups are `DockTree`, which has no UI types), ... |
+| `Shared\` | none | helpers panels use: `PanelKit`, `TableView`, `TextArea`, `ScrollArea`, `PanelKeys`, `PanelDialog` (a dialog drawn inside the panel, covering only it, where `IPanelHost.ShowDialogAsync` covers the window), `PanelPaste` (click focus and Ctrl+V for a panel with no focusable rows), `ClaudeApp`, `PanelTrace`, `MiniDock` (tab groups inside one panel: drag, split, resize; its groups are `DockTree`, which has no UI types), ... |
 | `Templates\` | none | `.xaml` templates shared by panels (`ScrollArea`, `TextArea`) |
 
 `ARCHITECTURE.md` section 6 describes each in detail (in the folder above both solutions).
