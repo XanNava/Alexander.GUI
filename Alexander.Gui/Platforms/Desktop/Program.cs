@@ -7,6 +7,9 @@ namespace Alexander.Gui;
 internal static class Program {
 	[STAThread]
 	public static void Main(string[] args) {
+		// A layout imported last time (File > Import layout) takes the place of the current one, before anything reads it (Gui.LayoutBundle.cs).
+		LayoutTransfer.ApplyPendingAtStart();
+
 		// A see-through window (Settings > See-through) on Uno 6.7's Win32 host leaves stale pixels
 		// with the GPU renderers (unoplatform/uno#24926): with a backdrop on, draw in software.
 		// Decided at start, so changing the backdrop shows its best after the next restart.

@@ -574,6 +574,8 @@ internal sealed partial class MainWindow : IWorkbench {
 		file.Items.Add(MenuEntry("Open console Shell", OpenConsoleShell));
 		file.Items.Add(new MenuFlyoutSeparator());
 		file.Items.Add(MenuEntry("Save layout now", () => SaveAllAsync().Forget("Saving the layout")));
+		file.Items.Add(MenuEntry("Export layout\u2026", () => LayoutTransfer.ExportAsync(root.XamlRoot, SaveAllAsync).Forget("Exporting the layout")));
+		file.Items.Add(MenuEntry("Import layout\u2026", () => LayoutTransfer.ImportAsync(root.XamlRoot, ShutdownAsync).Forget("Importing the layout")));
 		file.Items.Add(MenuEntry("License", () => LicenseNotice.ViewAsync(root.XamlRoot).Forget("Showing the license")));
 		file.Items.Add(new MenuFlyoutSeparator());
 		file.Items.Add(MenuEntry("Exit", () => ShutdownAsync().Forget("Closing Alexander")));
